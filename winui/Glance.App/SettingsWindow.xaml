@@ -25,6 +25,18 @@
                     TextWrapping="Wrap"
                     Text="拖选单词弹出词典。浏览器用复制取词；终端/IDE 用屏幕识字（需联网），不会发送 Ctrl+C。主窗口工具栏也可开关。" />
 
+                <ToggleSwitch
+                    x:Name="DisableWinKeySwitch"
+                    Header="禁用 Win 键"
+                    OffContent="关"
+                    OnContent="开"
+                    Toggled="OnToggle" />
+                <TextBlock
+                    Opacity="0.65"
+                    FontSize="12"
+                    TextWrapping="Wrap"
+                    Text="开启后屏蔽左右 Win 键，避免误触开始菜单（Glance 运行期间生效）。" />
+
                 <TextBlock Text="文本引擎" />
                 <StackPanel Orientation="Horizontal" Spacing="12">
                     <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />

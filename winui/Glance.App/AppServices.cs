@@ -37,6 +37,7 @@ public sealed class AppServices
     private WordbookWindow? _wordbookWindow;
     private WordCaptureWindow? _wordCaptureWindow;
     private readonly WordCaptureService _wordCapture = new();
+    private readonly WinKeyBlockService _winKeyBlock = new();
     private readonly HotkeyWindow _hotkeys = new();
     private TrayIconHost? _tray;
     private Mutex? _singleInstance;
@@ -116,6 +117,7 @@ public sealed class AppServices
         ApplyAutostart(settings.Autostart);
         ReregisterHotkeys(settings);
         ApplyWordCapture(settings.WordCaptureEnabled);
+        ApplyWinKeyBlock(settings.DisableWinKey);
         _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
         _wordCapture.PointerDown += OnWordCapturePointerDown;
@@ -130,6 +132,7 @@ public sealed class AppServices
             // Close-to-tray handled in MainWindow; this is final exit.
             _hotkeys.UnregisterAll();
             _wordCapture.Dispose();
+            _winKeyBlock.Dispose();
             _tray?.Dispose();
         };
 
@@ -201,6 +204,9 @@ public sealed class AppServices
 
     public void ApplyWordCapture(bool enabled)
         => _wordCapture.SetEnabled(enabled);
+
+    public void ApplyWinKeyBlock(bool enabled)
+        => _winKeyBlock.SetEnabled(enabled);
 
     private async Task<string?> OcrDragRegionAsync(int x0, int y0, int x1, int y1)
     {
@@ -391,6 +397,7 @@ public sealed class AppServices
     {
         _hotkeys.UnregisterAll();
         _wordCapture.Dispose();
+        _winKeyBlock.Dispose();
         _tray?.Dispose();
         ReleaseSingleInstance();
         try { _settingsWindow?.Close(); } catch { /* ignore */ }

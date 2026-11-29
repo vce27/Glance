@@ -42,6 +42,8 @@ public sealed class TranslatorSettings
     public bool ShowCompareOverlay { get; set; } = true;
     /// <summary>Select text in other apps to show a dictionary popup (划词取词).</summary>
     public bool WordCaptureEnabled { get; set; } = true;
+    /// <summary>Block Left/Right Windows key while Glance is running (default on).</summary>
+    public bool DisableWinKey { get; set; } = true;
 }
 
 public sealed class TranslationPair

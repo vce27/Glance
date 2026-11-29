@@ -47,6 +47,7 @@ public sealed partial class SettingsWindow : Window
         AutostartSwitch.IsOn = _settings.Autostart;
         CompareOverlaySwitch.IsOn = _settings.ShowCompareOverlay;
         WordCaptureSwitch.IsOn = _settings.WordCaptureEnabled;
+        DisableWinKeySwitch.IsOn = _settings.DisableWinKey;
         AutoUpdateSwitch.IsOn = _settings.AutoCheckUpdates;
         SetHotkeyButton(HotkeyButton, HotkeyParser.Canonicalize(_settings.Hotkey));
         SetHotkeyButton(CopyHotkeyButton, HotkeyParser.Canonicalize(_settings.CopyHotkey));
@@ -115,6 +116,7 @@ public sealed partial class SettingsWindow : Window
         prev.Autostart = AutostartSwitch.IsOn;
         prev.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
         prev.WordCaptureEnabled = WordCaptureSwitch.IsOn;
+        prev.DisableWinKey = DisableWinKeySwitch.IsOn;
         prev.CustomProxy = CustomProxyBox.Text.Trim();
         prev.LlmConfig.BaseUrl = LlmBaseUrlBox.Text.Trim();
         prev.LlmConfig.ApiKey = LlmApiKeyBox.Password;
@@ -260,6 +262,8 @@ public sealed partial class SettingsWindow : Window
         Persist();
         if (ReferenceEquals(sender, WordCaptureSwitch))
             _services.ApplyWordCapture(WordCaptureSwitch.IsOn);
+        if (ReferenceEquals(sender, DisableWinKeySwitch))
+            _services.ApplyWinKeyBlock(DisableWinKeySwitch.IsOn);
     }
 
     private void OnLlmApiKeyChanged(object sender, RoutedEventArgs e)
