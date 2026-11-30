@@ -173,13 +173,17 @@
                             ToolTipService.ToolTip="复制原文">
                             <FontIcon FontFamily="Segoe Fluent Icons" FontSize="13" Glyph="&#xE8C8;" />
                         </Button>
-                        <Button
+                        <ToggleButton
                             x:Name="SaveWordButton"
                             Click="OnSaveWordClick"
-                            Style="{StaticResource GlancePaneActionButtonStyle}"
-                            ToolTipService.ToolTip="加入本地生词本">
-                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="13" Glyph="&#xE735;" />
-                        </Button>
+                            Style="{StaticResource GlanceFavoriteToggleStyle}"
+                            ToolTipService.ToolTip="加入生词本">
+                            <FontIcon
+                                x:Name="SaveWordIcon"
+                                FontFamily="Segoe Fluent Icons"
+                                FontSize="13"
+                                Glyph="&#xE734;" />
+                        </ToggleButton>
                         <Button
                             x:Name="InputTtsButton"
                             Click="OnTtsClick"

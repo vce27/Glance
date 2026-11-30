@@ -64,6 +64,8 @@ public sealed partial class MainPage : Page
     private const string GlyphStop = "\uE71A";
     private const string GlyphSun = "\uE706";
     private const string GlyphMoon = "\uE708";
+    private const string GlyphStar = "\uE734";
+    private const string GlyphStarFill = "\uE735";
 
     private readonly AppServices _services;
     private readonly SpeechSynthesizer _synth = new();
@@ -72,6 +74,7 @@ public sealed partial class MainPage : Page
     private int _translateSeq;
     private DispatcherTimer? _debounce;
     private bool _loadingUi;
+    private bool _syncingFavorite;
     private bool _ttsPlaying;
     private Button? _ttsActiveButton;
     private string _phonetic = "";
@@ -106,6 +109,7 @@ public sealed partial class MainPage : Page
         UpdateThemeButtonGlyph();
         RefreshToolbarTooltips();
         ClearStatus();
+        SyncFavoriteButton();
         _services.ApplyPin(_settings.PinOnTop);
         _services.StatusChanged += msg => DispatcherQueue.TryEnqueue(() => SetStatus(msg));
         _services.CaptureCompleted += result => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
@@ -293,24 +297,54 @@ public sealed partial class MainPage : Page
 
     private void OnSaveWordClick(object sender, RoutedEventArgs e)
     {
+        if (_syncingFavorite) return;
+
         var word = InputBox.Text?.Trim() ?? "";
         var translation = OutputBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(word))
         {
+            ApplyFavoriteUi(false);
             SetStatus("先输入或截屏得到原文再收藏");
             return;
         }
 
         try
         {
-            _services.Wordbook.Upsert(word, translation, _phonetic);
-            SetStatus("已加入本地生词本");
+            if (SaveWordButton.IsChecked == true)
+            {
+                _services.Wordbook.Upsert(word, translation, _phonetic);
+                ApplyFavoriteUi(true);
+                SetStatus("已加入生词本");
+            }
+            else
+            {
+                _services.Wordbook.RemoveByWord(word);
+                ApplyFavoriteUi(false);
+                SetStatus("已移出生词本");
+            }
             _services.RefreshWordbookWindow();
         }
         catch (Exception ex)
         {
+            ApplyFavoriteUi(_services.Wordbook.Contains(word));
             SetStatus("收藏失败: " + ex.Message);
         }
+    }
+
+    private void SyncFavoriteButton()
+    {
+        var word = InputBox.Text?.Trim() ?? "";
+        var on = !string.IsNullOrEmpty(word) && _services.Wordbook.Contains(word);
+        ApplyFavoriteUi(on);
+    }
+
+    private void ApplyFavoriteUi(bool on)
+    {
+        _syncingFavorite = true;
+        SaveWordButton.IsChecked = on;
+        SaveWordIcon.Glyph = on ? GlyphStarFill : GlyphStar;
+        ToolTipService.SetToolTip(SaveWordButton, on ? "已收藏 · 再点取消" : "加入生词本");
+        _syncingFavorite = false;
     }
 
     private async Task AutoCheckUpdatesAsync()
@@ -374,12 +408,21 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var langKey = forOutput ? LangValue(ToLangBox) : LangValue(FromLangBox);
-            if (langKey == "auto") langKey = LooksChinese(text) ? "zh-CHS" : "en";
-            var voiceLang = TtsLangMap.GetValueOrDefault(langKey, "zh-CN");
-            TrySelectVoice(voiceLang);
-            var stream = await _synth.SynthesizeTextToStreamAsync(text);
-            _mediaPlayer.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+            // Short phrases: Youdao dictvoice (same as 有道划词). Long text: local SAPI.
+            if (text.Length <= 60)
+            {
+                _mediaPlayer.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text));
+            }
+            else
+            {
+                var langKey = forOutput ? LangValue(ToLangBox) : LangValue(FromLangBox);
+                if (langKey == "auto") langKey = LooksChinese(text) ? "zh-CHS" : "en";
+                var voiceLang = TtsLangMap.GetValueOrDefault(langKey, "zh-CN");
+                TrySelectVoice(voiceLang);
+                var stream = await _synth.SynthesizeTextToStreamAsync(text);
+                _mediaPlayer.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+            }
+
             _mediaPlayer.Play();
             _ttsPlaying = true;
             _ttsActiveButton = button;
@@ -435,6 +478,7 @@ public sealed partial class MainPage : Page
 
     private void OnInputChanged(object sender, TextChangedEventArgs e)
     {
+        SyncFavoriteButton();
         _debounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _debounce.Tick -= DebounceTick;
         _debounce.Tick += DebounceTick;
@@ -456,6 +500,7 @@ public sealed partial class MainPage : Page
         SetSidePinyin(InputPinyinText, "");
         SetSidePinyin(OutputPinyinText, "");
         ClearStatus();
+        SyncFavoriteButton();
         InputBox.Focus(FocusState.Programmatic);
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();

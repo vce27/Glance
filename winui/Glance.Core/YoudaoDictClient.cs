@@ -23,10 +23,15 @@ public sealed class YoudaoDictClient
     private static readonly HttpClient Http = new()
     {
         Timeout = TimeSpan.FromSeconds(6),
-        DefaultRequestHeaders = { { "User-Agent", "Mozilla/5.0 Glance" } },
+        DefaultRequestHeaders =
+        {
+            { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Glance" },
+            { "Referer", "https://dict.youdao.com/" },
+        },
     };
 
-    private static readonly Regex WordLike = new(@"^[\p{L}\p{M}'’.\-]+$", RegexOptions.Compiled);
+    private static readonly Regex WordLike = new(@"^[\p{L}\p{M}\p{N}'’.\-]+$", RegexOptions.Compiled);
+    private static readonly Regex BracketLabel = new(@"\[(.+?)\]", RegexOptions.Compiled);
 
     public async Task<DictLookup?> LookupAsync(string text, CancellationToken ct = default)
     {
@@ -36,8 +41,12 @@ public sealed class YoudaoDictClient
             return null;
         if (!WordLike.IsMatch(text.Replace(" ", ""))) return null;
 
-        var url = "https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4&q="
-                  + Uri.EscapeDataString(text);
+        // jsonapi_s mangles CJK queries; classic jsonapi returns ce / newhh for Chinese.
+        var isCjk = text.Any(IsCjk);
+        var url = isCjk
+            ? "https://dict.youdao.com/jsonapi?q=" + Uri.EscapeDataString(text)
+            : "https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4&q=" + Uri.EscapeDataString(text);
+
         using var resp = await Http.GetAsync(url, ct);
         if (!resp.IsSuccessStatusCode) return null;
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
@@ -52,14 +61,14 @@ public sealed class YoudaoDictClient
         {
             us = Str(ec, "usphone");
             uk = Str(ec, "ukphone");
-            head = Str(ec, "return-phrase") ?? text;
+            head = Phrase(ec) ?? text;
             CollectEcSenses(ec, senses);
         }
 
         if (TryWord(root, "ce", out var ce))
         {
             phone ??= Str(ce, "phone");
-            head = Str(ce, "return-phrase") ?? head;
+            head = Phrase(ce) ?? head;
             CollectCeSenses(ce, senses, alts);
         }
 
@@ -72,8 +81,12 @@ public sealed class YoudaoDictClient
             us ??= Str(w, "usphone");
             uk ??= Str(w, "ukphone");
             phone ??= Str(w, "phone");
-            head = Str(w, "return-phrase") ?? head;
+            head = Phrase(w) ?? head;
         }
+
+        // 现代汉语 / newhh — pinyin + Chinese gloss when CE is thin
+        if (senses.Count == 0)
+            CollectNewhh(root, ref phone, senses);
 
         CollectWebAlts(root, text, alts);
 
@@ -87,11 +100,16 @@ public sealed class YoudaoDictClient
             Phonetic = phonetic,
             Senses = senses
                 .Select(s => new DictSense { Pos = s.Pos, Meaning = ShortenMeaning(s.Meaning, 2) })
-                .Take(3)
+                .Take(6)
                 .ToList(),
             Alternatives = DedupPreserve(alts, text).Take(5).ToList(),
         };
     }
+
+    private static bool IsCjk(char c)
+        => c is >= '\u4E00' and <= '\u9FFF'
+            or >= '\u3400' and <= '\u4DBF'
+            or >= '\uF900' and <= '\uFAFF';
 
     private static string ShortenMeaning(string meaning, int maxParts)
     {
@@ -116,7 +134,7 @@ public sealed class YoudaoDictClient
         }
 
         if (parts.Count == 0 && !string.IsNullOrWhiteSpace(phone))
-            parts.Add(phone.Trim());
+            parts.Add($"/ {phone.Trim()} /");
         return string.Join("    ", parts);
     }
 
@@ -134,17 +152,88 @@ public sealed class YoudaoDictClient
         }
     }
 
+    /// <summary>
+    /// CE shape: word.trs[].tr[].l.i = ["[试验] ", { "#text": "test" }], l.#tran = long gloss.
+    /// Popup prefers English headwords (like 有道划词).
+    /// </summary>
     private static void CollectCeSenses(JsonElement word, List<DictSense> senses, List<string> alts)
     {
         if (!word.TryGetProperty("trs", out var trs) || trs.ValueKind != JsonValueKind.Array) return;
-        foreach (var t in trs.EnumerateArray())
+        foreach (var block in trs.EnumerateArray())
         {
-            var head = Str(t, "#text") ?? Str(t, "text");
-            var tran = Str(t, "#tran") ?? Str(t, "tran");
-            if (!string.IsNullOrWhiteSpace(head))
-                alts.Add(head.Trim());
-            if (!string.IsNullOrWhiteSpace(tran))
-                senses.Add(new DictSense { Pos = "", Meaning = CleanHtml(tran.Trim()) });
+            if (!block.TryGetProperty("tr", out var trArr) || trArr.ValueKind != JsonValueKind.Array)
+            {
+                // Legacy flat shape
+                var head = Str(block, "#text") ?? Str(block, "text");
+                var tran = Str(block, "#tran") ?? Str(block, "tran");
+                if (!string.IsNullOrWhiteSpace(head)) alts.Add(head.Trim());
+                if (!string.IsNullOrWhiteSpace(tran))
+                    senses.Add(new DictSense { Pos = "", Meaning = CleanHtml(tran.Trim()) });
+                continue;
+            }
+
+            foreach (var tr in trArr.EnumerateArray())
+            {
+                if (!tr.TryGetProperty("l", out var l)) continue;
+                var label = "";
+                var texts = new List<string>();
+                if (l.TryGetProperty("i", out var parts) && parts.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var part in parts.EnumerateArray())
+                    {
+                        if (part.ValueKind == JsonValueKind.String)
+                        {
+                            var s = part.GetString() ?? "";
+                            var m = BracketLabel.Match(s);
+                            if (m.Success) label = m.Groups[1].Value.Trim();
+                        }
+                        else if (part.ValueKind == JsonValueKind.Object)
+                        {
+                            var tx = Str(part, "#text") ?? Str(part, "text");
+                            if (!string.IsNullOrWhiteSpace(tx))
+                                texts.Add(tx.Trim());
+                        }
+                    }
+                }
+
+                if (texts.Count > 0)
+                {
+                    var meaning = string.Join("；", texts);
+                    senses.Add(new DictSense { Pos = label, Meaning = meaning });
+                    foreach (var tx in texts) alts.Add(tx);
+                }
+                else
+                {
+                    var tran = Str(l, "#tran") ?? Str(l, "tran");
+                    if (!string.IsNullOrWhiteSpace(tran))
+                        senses.Add(new DictSense { Pos = label, Meaning = CleanHtml(tran.Trim()) });
+                }
+            }
+        }
+    }
+
+    private static void CollectNewhh(JsonElement root, ref string? phone, List<DictSense> senses)
+    {
+        if (!root.TryGetProperty("newhh", out var hh)) return;
+        if (!hh.TryGetProperty("dataList", out var list) || list.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in list.EnumerateArray())
+        {
+            phone ??= Str(item, "pinyin");
+            if (!item.TryGetProperty("sense", out var senseArr) || senseArr.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var s in senseArr.EnumerateArray())
+            {
+                var cat = Str(s, "cat") ?? "";
+                if (!s.TryGetProperty("def", out var defs) || defs.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (var d in defs.EnumerateArray())
+                {
+                    if (d.ValueKind != JsonValueKind.String) continue;
+                    var meaning = d.GetString()?.Trim();
+                    if (string.IsNullOrWhiteSpace(meaning)) continue;
+                    senses.Add(new DictSense { Pos = cat, Meaning = meaning });
+                }
+            }
         }
     }
 
@@ -157,7 +246,11 @@ public sealed class YoudaoDictClient
         foreach (var item in list.EnumerateArray())
         {
             var key = Str(item, "key");
-            if (!string.IsNullOrEmpty(key) &&
+            var same = item.TryGetProperty("@same", out var sameEl)
+                       && sameEl.ValueKind == JsonValueKind.String
+                       && string.Equals(sameEl.GetString(), "true", StringComparison.OrdinalIgnoreCase);
+            if (!same &&
+                !string.IsNullOrEmpty(key) &&
                 !string.Equals(key, query, StringComparison.OrdinalIgnoreCase) &&
                 alts.Count > 0)
                 continue;
@@ -193,9 +286,36 @@ public sealed class YoudaoDictClient
     private static bool TryWord(JsonElement root, string key, out JsonElement word)
     {
         word = default;
-        return root.TryGetProperty(key, out var section) &&
-               section.TryGetProperty("word", out word) &&
-               word.ValueKind == JsonValueKind.Object;
+        if (!root.TryGetProperty(key, out var section)) return false;
+        if (!section.TryGetProperty("word", out var w)) return false;
+        if (w.ValueKind == JsonValueKind.Object)
+        {
+            word = w;
+            return true;
+        }
+
+        if (w.ValueKind == JsonValueKind.Array && w.GetArrayLength() > 0)
+        {
+            word = w[0];
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string? Phrase(JsonElement word)
+    {
+        if (word.TryGetProperty("return-phrase", out var rp))
+        {
+            if (rp.ValueKind == JsonValueKind.String) return rp.GetString();
+            if (rp.TryGetProperty("l", out var l) && l.TryGetProperty("i", out var i))
+            {
+                if (i.ValueKind == JsonValueKind.String) return i.GetString();
+                if (i.ValueKind == JsonValueKind.Array && i.GetArrayLength() > 0 && i[0].ValueKind == JsonValueKind.String)
+                    return i[0].GetString();
+            }
+        }
+        return Str(word, "return-phrase");
     }
 
     private static string? Str(JsonElement el, string name)

@@ -1,3 +1,4 @@
+using Glance.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Media.Core;
@@ -48,13 +49,21 @@ public sealed partial class WordbookWindow : Window
             return;
         try
         {
-            var stream = await _synth.SynthesizeTextToStreamAsync(word);
-            _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(word));
             _player.Play();
         }
         catch (Exception ex)
         {
-            AppServices.Current.ReportStatus("朗读失败: " + ex.Message);
+            try
+            {
+                var stream = await _synth.SynthesizeTextToStreamAsync(word);
+                _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+                _player.Play();
+            }
+            catch
+            {
+                AppServices.Current.ReportStatus("朗读失败: " + ex.Message);
+            }
         }
     }
 

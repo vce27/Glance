@@ -2,15 +2,19 @@ using Glance.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 
 namespace Glance.App;
 
 public sealed partial class WordCaptureWindow : Window
 {
     private readonly YoudaoDictClient _dict = new();
+    private readonly MediaPlayer _player = new();
     private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(8) };
     private int _lookupSeq;
     private long _shownAtMs;
+    private string _speakText = "";
 
     public WordCaptureWindow()
     {
@@ -34,13 +38,21 @@ public sealed partial class WordCaptureWindow : Window
                 HideQuiet();
         };
         _autoHide.Tick += (_, _) => HideQuiet();
+        Closed += (_, _) =>
+        {
+            _player.Pause();
+            _player.Source = null;
+            _player.Dispose();
+        };
     }
 
     public void ShowLookup(string text, int screenX, int screenY)
     {
         var seq = ++_lookupSeq;
+        _speakText = text.Trim();
         HeadwordText.Text = text;
         PhoneticText.Visibility = Visibility.Collapsed;
+        AltText.Visibility = Visibility.Collapsed;
         SenseList.ItemsSource = null;
         StatusText.Text = "查询中…";
 
@@ -79,10 +91,19 @@ public sealed partial class WordCaptureWindow : Window
         {
             var hit = await _dict.LookupAsync(text);
             if (seq != _lookupSeq) return;
-            if (hit is null || (hit.Senses.Count == 0 && string.IsNullOrWhiteSpace(hit.Phonetic)))
+            if (hit is null ||
+                (hit.Senses.Count == 0 &&
+                 string.IsNullOrWhiteSpace(hit.Phonetic) &&
+                 hit.Alternatives.Count == 0))
             {
                 StatusText.Text = "未找到释义";
                 return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(hit.Headword))
+            {
+                HeadwordText.Text = hit.Headword;
+                _speakText = hit.Headword;
             }
 
             if (!string.IsNullOrWhiteSpace(hit.Phonetic))
@@ -91,14 +112,31 @@ public sealed partial class WordCaptureWindow : Window
                 PhoneticText.Visibility = Visibility.Visible;
             }
 
-            SenseList.ItemsSource = hit.Senses
-                .Take(4)
-                .Select(s => new DictSenseRow
-                {
-                    Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : s.Pos,
-                    Meaning = s.Meaning,
-                })
-                .ToList();
+            if (hit.Senses.Count > 0)
+            {
+                SenseList.ItemsSource = hit.Senses
+                    .Take(6)
+                    .Select(s => new DictSenseRow
+                    {
+                        Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : $"[{s.Pos}]",
+                        Meaning = s.Meaning,
+                    })
+                    .ToList();
+            }
+            else if (hit.Alternatives.Count > 0)
+            {
+                SenseList.ItemsSource = hit.Alternatives
+                    .Take(4)
+                    .Select(a => new DictSenseRow { Pos = "", Meaning = a })
+                    .ToList();
+            }
+
+            if (hit.Alternatives.Count > 0 && hit.Senses.Count > 0)
+            {
+                AltText.Text = "网络  " + string.Join(" / ", hit.Alternatives.Take(4));
+                AltText.Visibility = Visibility.Visible;
+            }
+
             StatusText.Text = "";
             DispatcherQueue.TryEnqueue(() => SnapHeight());
         }
@@ -106,6 +144,23 @@ public sealed partial class WordCaptureWindow : Window
         {
             if (seq != _lookupSeq) return;
             StatusText.Text = "查询失败: " + ex.Message;
+        }
+    }
+
+    private void OnSpeakClick(object sender, RoutedEventArgs e)
+    {
+        var text = _speakText.Trim();
+        if (text.Length == 0) return;
+        try
+        {
+            _autoHide.Stop();
+            _autoHide.Start();
+            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text));
+            _player.Play();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "朗读失败: " + ex.Message;
         }
     }
 
@@ -133,7 +188,7 @@ public sealed partial class WordCaptureWindow : Window
     {
         if (Content is not FrameworkElement root) return;
         root.Measure(new Windows.Foundation.Size(340, 800));
-        var h = (int)Math.Ceiling(Math.Clamp(root.DesiredSize.Height + 8, 120, 360));
+        var h = (int)Math.Ceiling(Math.Clamp(root.DesiredSize.Height + 8, 120, 420));
         var pos = AppWindow.Position;
         AppWindow.MoveAndResize(new RectInt32(pos.X, pos.Y, 340, h));
     }
@@ -143,6 +198,7 @@ public sealed partial class WordCaptureWindow : Window
     public void HideQuiet()
     {
         _autoHide.Stop();
+        try { _player.Pause(); } catch { /* ignore */ }
         try { AppWindow.Hide(); } catch { /* ignore */ }
     }
 }

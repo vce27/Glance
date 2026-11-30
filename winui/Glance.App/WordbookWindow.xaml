@@ -20,7 +20,7 @@
             <TextBlock
                 x:Name="EmptyText"
                 Opacity="0.7"
-                Text="还没有词条。在翻译窗口点 ★ 加入。"
+                Text="还没有词条。在翻译窗口点星标收藏。"
                 TextWrapping="Wrap" />
             <ListView
                 x:Name="WordList"

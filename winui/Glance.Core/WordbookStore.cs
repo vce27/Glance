@@ -42,6 +42,24 @@ public sealed class WordbookStore
         File.WriteAllText(_file, JsonSerializer.Serialize(entries.ToList(), ConfigStore.JsonOptions));
     }
 
+    public bool Contains(string word)
+    {
+        word = word.Trim();
+        if (string.IsNullOrEmpty(word)) return false;
+        return Load().Any(e => string.Equals(e.Word, word, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool RemoveByWord(string word)
+    {
+        word = word.Trim();
+        if (string.IsNullOrEmpty(word)) return false;
+        var list = Load();
+        var n = list.RemoveAll(e => string.Equals(e.Word, word, StringComparison.OrdinalIgnoreCase));
+        if (n == 0) return false;
+        Save(list);
+        return true;
+    }
+
     /// <summary>Add or refresh translation for the same word (case-insensitive).</summary>
     public WordbookEntry Upsert(string word, string translation, string? phonetic = null)
     {
