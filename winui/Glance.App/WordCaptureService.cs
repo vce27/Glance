@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Glance.Core;
 
 namespace Glance.App;
 
@@ -19,8 +20,11 @@ internal sealed class WordCaptureService : IDisposable
     private const int WmQuit = 0x0012;
     private const int WmAppCapture = 0x8001; // WM_APP+1 — run capture on the STA hook thread
     private const int GaRoot = 2;
-    private const int MinDragPx = 8;
-    private const int MaxChars = 60;
+    // 有道划词：需要明显拖选，单击/轻抖不弹。8px 在高 DPI 下几乎等于点击。
+    private const int MinDragPx = 24;
+    private const int MinOcrDragPx = 36;
+    // Match YoudaoDictClient limits so we don't popup then show「未找到释义」.
+    private const int MaxChars = 40;
     private const int FireCooldownMs = 200;
 
     /// <summary>
@@ -37,7 +41,7 @@ internal sealed class WordCaptureService : IDisposable
     };
 
     private static readonly Regex WordLike = new(
-        @"^[\p{L}\p{M}\p{N}'’.\-]+(?:\s+[\p{L}\p{M}\p{N}'’.\-]+){0,5}$",
+        @"^[\p{L}\p{M}\p{N}'’.\-]+(?:\s+[\p{L}\p{M}\p{N}'’.\-]+){0,2}$",
         RegexOptions.Compiled);
 
     private readonly object _gate = new();
@@ -91,6 +95,7 @@ internal sealed class WordCaptureService : IDisposable
     {
         _stop = true;
         _enabled = false;
+        _down = false;
         uint tid = 0;
         lock (_gate) tid = _threadId;
         if (tid != 0)
@@ -213,11 +218,14 @@ internal sealed class WordCaptureService : IDisposable
             }
 
             // Terminals / Electron shells: no Ctrl+C — OCR the drag band (有道划词同思路).
+            // OCR 比剪贴板更易误触，要求更大拖选，避免左键点一下就截图翻译。
             if (TryOcrRegionAsync is null) return;
             var x0 = _dragX0;
             var y0 = _dragY0;
             var x1 = screenX;
             var y1 = screenY;
+            if (Math.Abs(x1 - x0) < MinOcrDragPx && Math.Abs(y1 - y0) < MinOcrDragPx)
+                return;
             var seq = Interlocked.Increment(ref _captureSeq);
             _ = Task.Run(async () =>
             {
@@ -266,12 +274,7 @@ internal sealed class WordCaptureService : IDisposable
         return text;
     }
 
-    private static bool LooksChinese(string text)
-    {
-        foreach (var ch in text)
-            if (ch is >= '\u4e00' and <= '\u9fff') return true;
-        return false;
-    }
+    private static bool LooksChinese(string text) => TextScript.LooksChinese(text);
 
     /// <summary>
     /// Ctrl+C only when we know the host treats it as "copy", not SIGINT.
@@ -341,51 +344,51 @@ internal sealed class WordCaptureService : IDisposable
     private static string? TryCopyViaWmCopy(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return null;
-        string? previous = null;
-        if (OpenClipboard(IntPtr.Zero))
+        var previous = SnapshotClipboardText();
+        string? stolen = null;
+        try
         {
-            try { previous = ReadUnicodeClipboardUnlocked(); }
-            finally { CloseClipboard(); }
-        }
-
-        // Keep this short — failing hosts should fall through to Ctrl+C quickly.
-        for (var hop = 0; hop < 3 && hwnd != IntPtr.Zero; hop++)
-        {
-            if (OpenClipboard(IntPtr.Zero))
+            // Keep this short — failing hosts should fall through to Ctrl+C quickly.
+            for (var hop = 0; hop < 3 && hwnd != IntPtr.Zero; hop++)
             {
-                try { EmptyClipboard(); }
-                finally { CloseClipboard(); }
-            }
-
-            SendMessage(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero);
-
-            for (var i = 0; i < 4; i++)
-            {
-                Thread.Sleep(8);
-                if (!OpenClipboard(IntPtr.Zero)) continue;
-                try
+                if (OpenClipboard(IntPtr.Zero))
                 {
-                    var stolen = ReadUnicodeClipboardUnlocked();
-                    if (!string.IsNullOrEmpty(stolen) && stolen != previous)
-                        return stolen;
+                    try { EmptyClipboard(); }
+                    finally { CloseClipboard(); }
                 }
-                finally { CloseClipboard(); }
+
+                SendMessage(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero);
+
+                for (var i = 0; i < 4; i++)
+                {
+                    Thread.Sleep(8);
+                    if (!OpenClipboard(IntPtr.Zero)) continue;
+                    try
+                    {
+                        var text = ReadUnicodeClipboardUnlocked();
+                        if (!string.IsNullOrEmpty(text) && text != previous)
+                        {
+                            stolen = text;
+                            return stolen;
+                        }
+                    }
+                    finally { CloseClipboard(); }
+                }
+
+                hwnd = GetParent(hwnd);
             }
 
-            hwnd = GetParent(hwnd);
+            return null;
         }
-
-        return null;
+        finally
+        {
+            RestoreClipboardText(previous);
+        }
     }
 
     private static string? StealSelectionText()
     {
-        string? previous = null;
-        if (OpenClipboard(IntPtr.Zero))
-        {
-            try { previous = ReadUnicodeClipboardUnlocked(); }
-            finally { CloseClipboard(); }
-        }
+        var previous = SnapshotClipboardText();
 
         if (OpenClipboard(IntPtr.Zero))
         {
@@ -399,44 +402,58 @@ internal sealed class WordCaptureService : IDisposable
         keybd_event(0x11, 0, 2, UIntPtr.Zero);
 
         string? stolen = null;
-        for (var i = 0; i < 20; i++)
+        try
         {
-            Thread.Sleep(8);
-            if (!OpenClipboard(IntPtr.Zero)) continue;
-            try
+            for (var i = 0; i < 20; i++)
             {
-                stolen = ReadUnicodeClipboardUnlocked();
-                if (!string.IsNullOrEmpty(stolen) && stolen != previous)
-                    break;
-                stolen = null;
-            }
-            finally { CloseClipboard(); }
-        }
-
-        if (previous is not null && OpenClipboard(IntPtr.Zero))
-        {
-            try
-            {
-                EmptyClipboard();
-                var bytes = Encoding.Unicode.GetBytes(previous + "\0");
-                var h = GlobalAlloc(0x0002 /*GMEM_MOVEABLE*/, (UIntPtr)bytes.Length);
-                if (h != IntPtr.Zero)
+                Thread.Sleep(8);
+                if (!OpenClipboard(IntPtr.Zero)) continue;
+                try
                 {
-                    var p = GlobalLock(h);
-                    if (p != IntPtr.Zero)
-                    {
-                        Marshal.Copy(bytes, 0, p, bytes.Length);
-                        GlobalUnlock(h);
-                        if (SetClipboardData(13, h) == IntPtr.Zero)
-                            GlobalFree(h);
-                    }
-                    else GlobalFree(h);
+                    stolen = ReadUnicodeClipboardUnlocked();
+                    if (!string.IsNullOrEmpty(stolen) && stolen != previous)
+                        break;
+                    stolen = null;
                 }
+                finally { CloseClipboard(); }
             }
-            finally { CloseClipboard(); }
+            return stolen;
         }
+        finally
+        {
+            RestoreClipboardText(previous);
+        }
+    }
 
-        return stolen;
+    private static string? SnapshotClipboardText()
+    {
+        if (!OpenClipboard(IntPtr.Zero)) return null;
+        try { return ReadUnicodeClipboardUnlocked(); }
+        finally { CloseClipboard(); }
+    }
+
+    private static void RestoreClipboardText(string? previous)
+    {
+        if (previous is null) return;
+        if (!OpenClipboard(IntPtr.Zero)) return;
+        try
+        {
+            EmptyClipboard();
+            var bytes = Encoding.Unicode.GetBytes(previous + "\0");
+            var h = GlobalAlloc(0x0002 /*GMEM_MOVEABLE*/, (UIntPtr)bytes.Length);
+            if (h == IntPtr.Zero) return;
+            var p = GlobalLock(h);
+            if (p == IntPtr.Zero)
+            {
+                GlobalFree(h);
+                return;
+            }
+            Marshal.Copy(bytes, 0, p, bytes.Length);
+            GlobalUnlock(h);
+            if (SetClipboardData(13, h) == IntPtr.Zero)
+                GlobalFree(h);
+        }
+        finally { CloseClipboard(); }
     }
 
     private static string? ReadUnicodeClipboardUnlocked()

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.RegularExpressions;
 using Glance.Capture;
 using Glance.Core;
 using Microsoft.UI.Xaml;
@@ -26,6 +25,9 @@ public sealed class DictSenseRow
 {
     public string Pos { get; init; } = "";
     public string Meaning { get; init; } = "";
+    /// <summary>Text to speak for this row (usually the English headword).</summary>
+    public string SpeakText { get; init; } = "";
+    public bool CanSpeak => !string.IsNullOrWhiteSpace(SpeakText);
 }
 
 public sealed partial class MainPage : Page
@@ -80,7 +82,6 @@ public sealed partial class MainPage : Page
     private string _phonetic = "";
     private int _phoneticSeq;
     private bool _swapSpinning;
-    private static readonly Regex HanRegex = new(@"[\u4E00-\u9FFF]", RegexOptions.Compiled);
 
     public MainPage()
     {
@@ -113,13 +114,16 @@ public sealed partial class MainPage : Page
         _services.ApplyPin(_settings.PinOnTop);
         _services.StatusChanged += msg => DispatcherQueue.TryEnqueue(() => SetStatus(msg));
         _services.CaptureCompleted += result => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
+        _services.WordCaptureChanged += on => DispatcherQueue.TryEnqueue(() =>
+        {
+            WordCaptureButton.IsChecked = on;
+            ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
+        });
         _loadingUi = false;
 
         if (_settings.AutoCheckUpdates)
             _ = AutoCheckUpdatesAsync();
     }
-
-    public void CancelTransientUi() { /* hotkey recording lives in SettingsWindow */ }
 
     private void SetStatus(string? message)
     {
@@ -187,13 +191,13 @@ public sealed partial class MainPage : Page
     private void PersistMainSettings()
     {
         if (_loadingUi) return;
-        var s = _services.Store.LoadSettings();
-        s.FromLang = LangValue(FromLangBox);
-        s.ToLang = LangValue(ToLangBox);
-        s.PinOnTop = PinButton.IsChecked == true;
-        s.UiTheme = _settings.UiTheme;
-        _settings = s;
-        _services.Store.SaveSettings(s);
+        _settings = _services.Store.Update(s =>
+        {
+            s.FromLang = LangValue(FromLangBox);
+            s.ToLang = LangValue(ToLangBox);
+            s.PinOnTop = PinButton.IsChecked == true;
+            s.UiTheme = _settings.UiTheme;
+        });
         RefreshToolbarTooltips();
     }
 
@@ -271,10 +275,7 @@ public sealed partial class MainPage : Page
     private void OnWordCaptureToggle(object sender, RoutedEventArgs e)
     {
         var on = WordCaptureButton.IsChecked == true;
-        var s = _services.Store.LoadSettings();
-        s.WordCaptureEnabled = on;
-        _services.Store.SaveSettings(s);
-        _settings = s;
+        _settings = _services.Store.Update(s => s.WordCaptureEnabled = on);
         _services.ApplyWordCapture(on);
         ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
         SetStatus(on ? "划词取词已开启" : "划词取词已关闭");
@@ -359,6 +360,10 @@ public sealed partial class MainPage : Page
 
     private void ApplyCaptureResult(CaptureSessionResult result)
     {
+        // Invalidate in-flight typed translates so they cannot overwrite OCR output.
+        var seq = ++_translateSeq;
+        _phoneticSeq++;
+
         var source = result.CopiedText?.Trim() ?? "";
         var target = "";
         if (result.Translation?.Pairs is { Count: > 0 } pairs)
@@ -378,7 +383,7 @@ public sealed partial class MainPage : Page
         {
             InputBox.Text = source;
             InputBox.Focus(FocusState.Programmatic);
-            _ = RefreshDictAsync(source.Trim(), _translateSeq);
+            _ = RefreshDictAsync(source.Trim(), seq);
         }
         else
         {
@@ -699,8 +704,7 @@ public sealed partial class MainPage : Page
         box.Visibility = string.IsNullOrWhiteSpace(box.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static bool LooksChinese(string? text)
-        => !string.IsNullOrWhiteSpace(text) && HanRegex.IsMatch(text);
+    private static bool LooksChinese(string? text) => TextScript.LooksChinese(text);
 
     private void OnDictAltClick(object sender, RoutedEventArgs e)
     {

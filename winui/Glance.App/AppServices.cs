@@ -43,6 +43,9 @@ public sealed class AppServices
     private Mutex? _singleInstance;
     private EventWaitHandle? _activateEvent;
     private volatile bool _activateStop;
+    private volatile bool _pendingActivate;
+
+    public event Action<bool>? WordCaptureChanged;
     // Debug builds use a separate mutex so `dotnet run` / local exe does not
     // hand focus to the installed Velopack app under %LocalAppData%\Glance.
 #if DEBUG
@@ -92,8 +95,15 @@ public sealed class AppServices
     {
         while (!_activateStop && _activateEvent is not null)
         {
-            if (_activateEvent.WaitOne(400))
-                MainWindow?.DispatcherQueue.TryEnqueue(ShowMainWindow);
+            var signaled = _activateEvent.WaitOne(400);
+            if (!signaled && !_pendingActivate) continue;
+            if (MainWindow is null)
+            {
+                _pendingActivate = true;
+                continue;
+            }
+            _pendingActivate = false;
+            MainWindow.DispatcherQueue.TryEnqueue(ShowMainWindow);
         }
     }
 
@@ -111,6 +121,11 @@ public sealed class AppServices
     public void InitializeShell(MainWindow window, bool startMinimized)
     {
         MainWindow = window;
+        if (_pendingActivate)
+        {
+            _pendingActivate = false;
+            ShowMainWindow();
+        }
         Store.Ensure();
         var settings = Store.LoadSettings();
         ApplyPin(settings.PinOnTop);
@@ -203,7 +218,15 @@ public sealed class AppServices
     }
 
     public void ApplyWordCapture(bool enabled)
-        => _wordCapture.SetEnabled(enabled);
+    {
+        _wordCapture.SetEnabled(enabled);
+        WordCaptureChanged?.Invoke(enabled);
+    }
+
+    public void DismissWordCapture()
+    {
+        MainWindow?.DispatcherQueue.TryEnqueue(() => _wordCaptureWindow?.HideQuiet());
+    }
 
     public void ApplyWinKeyBlock(bool enabled)
         => _winKeyBlock.SetEnabled(enabled);
@@ -266,29 +289,21 @@ public sealed class AppServices
             });
         };
 
-        if (!string.IsNullOrWhiteSpace(settings.Hotkey))
+        (int id, string label, Func<string?> get, Action<string> set)[] slots =
+        [
+            (HotkeyIdTranslate, "截屏翻译", () => settings.Hotkey, v => settings.Hotkey = v),
+            (HotkeyIdCopy, "OCR 复制", () => settings.CopyHotkey, v => settings.CopyHotkey = v),
+            (HotkeyIdPopup, "弹出主窗", () => settings.PopupShortcut, v => settings.PopupShortcut = v),
+        ];
+        foreach (var (id, label, get, set) in slots)
         {
-            var raw = HotkeyParser.Canonicalize(settings.Hotkey) ?? settings.Hotkey;
-            if (!HotkeyParser.TryParse(raw, out var t) || !_hotkeys.Register(HotkeyIdTranslate, t))
-                failed.Add($"截屏翻译({raw})");
+            var current = get();
+            if (string.IsNullOrWhiteSpace(current)) continue;
+            var raw = HotkeyParser.Canonicalize(current) ?? current;
+            if (!HotkeyParser.TryParse(raw, out var chord) || !_hotkeys.Register(id, chord))
+                failed.Add($"{label}({raw})");
             else
-                settings.Hotkey = raw;
-        }
-        if (!string.IsNullOrWhiteSpace(settings.CopyHotkey))
-        {
-            var raw = HotkeyParser.Canonicalize(settings.CopyHotkey) ?? settings.CopyHotkey;
-            if (!HotkeyParser.TryParse(raw, out var c) || !_hotkeys.Register(HotkeyIdCopy, c))
-                failed.Add($"OCR 复制({raw})");
-            else
-                settings.CopyHotkey = raw;
-        }
-        if (!string.IsNullOrWhiteSpace(settings.PopupShortcut))
-        {
-            var raw = HotkeyParser.Canonicalize(settings.PopupShortcut) ?? settings.PopupShortcut;
-            if (!HotkeyParser.TryParse(raw, out var p) || !_hotkeys.Register(HotkeyIdPopup, p))
-                failed.Add($"弹出主窗({raw})");
-            else
-                settings.PopupShortcut = raw;
+                set(raw);
         }
         if (failed.Count > 0)
             ReportStatus("热键注册失败: " + string.Join("、", failed) + "（可能被其他软件占用）");
@@ -305,6 +320,7 @@ public sealed class AppServices
 
         // Drop hotkey-recording so RegisterHotKey is armed again after capture.
         CancelTransientUi();
+        DismissWordCapture();
 
         ReportStatus(mode == CaptureMode.CopyText ? "识别中…" : "截屏翻译中…");
         var wasShown = MainWindowShown;
@@ -355,12 +371,7 @@ public sealed class AppServices
         }
     }
 
-    public void CancelTransientUi()
-    {
-        if (MainWindow is MainWindow win)
-            win.CancelTransientUi();
-        _settingsWindow?.CancelTransientUi();
-    }
+    public void CancelTransientUi() => _settingsWindow?.CancelTransientUi();
 
     public void ShowSettingsWindow()
     {

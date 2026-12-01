@@ -31,7 +31,6 @@ public sealed class OfflineMtPack
         _root = Path.Combine(root, "offline-mt");
     }
 
-    public string Root => _root;
     public string ManifestPath => Path.Combine(_root, "manifest.json");
 
     public bool IsInstalled()
@@ -61,9 +60,6 @@ public sealed class OfflineMtPack
     }
 
     public string DirectionPath(string direction) => Path.Combine(_root, direction);
-
-    public string StatusText()
-        => IsInstalled() ? "语言包已安装（英↔中）" : "未安装语言包（需联网下载一次）";
 
     public async Task InstallAsync(
         string? url,

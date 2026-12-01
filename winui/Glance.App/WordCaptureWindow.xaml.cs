@@ -1,6 +1,7 @@
 using Glance.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
 using Windows.Media.Core;
 using Windows.Media.Playback;
@@ -9,12 +10,19 @@ namespace Glance.App;
 
 public sealed partial class WordCaptureWindow : Window
 {
-    private readonly YoudaoDictClient _dict = new();
+    private const string GlyphStar = "\uE734";
+    private const string GlyphStarFill = "\uE735";
+
     private readonly MediaPlayer _player = new();
     private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(8) };
     private int _lookupSeq;
     private long _shownAtMs;
+    private int _openX, _openY;
     private string _speakText = "";
+    private string _phonetic = "";
+    private string _meaningJoined = "";
+    private bool _pinned;
+    private bool _syncingFavorite;
 
     public WordCaptureWindow()
     {
@@ -34,10 +42,14 @@ public sealed partial class WordCaptureWindow : Window
         AppWindow.IsShownInSwitchers = false;
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState == WindowActivationState.Deactivated)
+            // 有道：未钉住时失焦关闭；钉住则保持。
+            if (!_pinned && args.WindowActivationState == WindowActivationState.Deactivated)
                 HideQuiet();
         };
-        _autoHide.Tick += (_, _) => HideQuiet();
+        _autoHide.Tick += (_, _) =>
+        {
+            if (!_pinned) HideQuiet();
+        };
         Closed += (_, _) =>
         {
             _player.Pause();
@@ -50,19 +62,26 @@ public sealed partial class WordCaptureWindow : Window
     {
         var seq = ++_lookupSeq;
         _speakText = text.Trim();
+        _phonetic = "";
+        _meaningJoined = "";
+        _openX = screenX;
+        _openY = screenY;
+        ResetPin();
         HeadwordText.Text = text;
-        PhoneticText.Visibility = Visibility.Collapsed;
+        PhoneticText.Text = "";
+        PhoneticRow.Visibility = Visibility.Collapsed;
+        HeadActionsRow.Visibility = Visibility.Collapsed;
         AltText.Visibility = Visibility.Collapsed;
         SenseList.ItemsSource = null;
         StatusText.Text = "查询中…";
+        SyncFavoriteUi();
 
         PositionNear(screenX, screenY);
         try { AppWindow.Show(); } catch { /* ignore */ }
         try { Activate(); } catch { /* OCR path often cannot steal focus */ }
 
         _shownAtMs = Environment.TickCount64;
-        _autoHide.Stop();
-        _autoHide.Start();
+        RestartAutoHide();
 
         _ = LookupAsync(text, seq);
     }
@@ -72,14 +91,18 @@ public sealed partial class WordCaptureWindow : Window
     /// </summary>
     public void DismissIfOutside(int screenX, int screenY)
     {
-        if (!AppWindow.IsVisible) return;
-        // Ignore the click/drag that just opened us.
-        if (Environment.TickCount64 - _shownAtMs < 450) return;
+        if (!AppWindow.IsVisible || _pinned) return;
 
         var pos = AppWindow.Position;
         var size = AppWindow.Size;
         if (screenX >= pos.X && screenX < pos.X + size.Width
             && screenY >= pos.Y && screenY < pos.Y + size.Height)
+            return;
+
+        // Ignore only the opening gesture near the release point — not every click for 450ms.
+        if (Environment.TickCount64 - _shownAtMs < 300
+            && Math.Abs(screenX - _openX) < 24
+            && Math.Abs(screenY - _openY) < 24)
             return;
 
         HideQuiet();
@@ -89,7 +112,7 @@ public sealed partial class WordCaptureWindow : Window
     {
         try
         {
-            var hit = await _dict.LookupAsync(text);
+            var hit = await AppServices.Current.Dict.LookupAsync(text);
             if (seq != _lookupSeq) return;
             if (hit is null ||
                 (hit.Senses.Count == 0 &&
@@ -97,6 +120,8 @@ public sealed partial class WordCaptureWindow : Window
                  hit.Alternatives.Count == 0))
             {
                 StatusText.Text = "未找到释义";
+                HeadActionsRow.Visibility = Visibility.Visible;
+                SyncFavoriteUi();
                 return;
             }
 
@@ -106,11 +131,22 @@ public sealed partial class WordCaptureWindow : Window
                 _speakText = hit.Headword;
             }
 
-            if (!string.IsNullOrWhiteSpace(hit.Phonetic))
+            _phonetic = hit.Phonetic?.Trim() ?? "";
+            if (!string.IsNullOrWhiteSpace(_phonetic))
             {
-                PhoneticText.Text = hit.Phonetic;
-                PhoneticText.Visibility = Visibility.Visible;
+                PhoneticText.Text = _phonetic;
+                PhoneticRow.Visibility = Visibility.Visible;
+                HeadActionsRow.Visibility = Visibility.Collapsed;
             }
+            else
+            {
+                PhoneticRow.Visibility = Visibility.Collapsed;
+                HeadActionsRow.Visibility = Visibility.Visible;
+            }
+
+            _meaningJoined = string.Join("；", hit.Senses
+                .Select(s => string.IsNullOrWhiteSpace(s.Pos) ? s.Meaning : $"[{s.Pos}] {s.Meaning}")
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
 
             if (hit.Senses.Count > 0)
             {
@@ -120,6 +156,7 @@ public sealed partial class WordCaptureWindow : Window
                     {
                         Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : $"[{s.Pos}]",
                         Meaning = s.Meaning,
+                        SpeakText = _speakText,
                     })
                     .ToList();
             }
@@ -127,7 +164,7 @@ public sealed partial class WordCaptureWindow : Window
             {
                 SenseList.ItemsSource = hit.Alternatives
                     .Take(4)
-                    .Select(a => new DictSenseRow { Pos = "", Meaning = a })
+                    .Select(a => new DictSenseRow { Pos = "", Meaning = a, SpeakText = _speakText })
                     .ToList();
             }
 
@@ -138,23 +175,97 @@ public sealed partial class WordCaptureWindow : Window
             }
 
             StatusText.Text = "";
+            SyncFavoriteUi();
             DispatcherQueue.TryEnqueue(() => SnapHeight());
         }
         catch (Exception ex)
         {
             if (seq != _lookupSeq) return;
             StatusText.Text = "查询失败: " + ex.Message;
+            HeadActionsRow.Visibility = Visibility.Visible;
         }
     }
 
-    private void OnSpeakClick(object sender, RoutedEventArgs e)
+    private void OnPinClick(object sender, RoutedEventArgs e)
     {
-        var text = _speakText.Trim();
+        _pinned = PinButton.IsChecked == true;
+        if (_pinned) _autoHide.Stop();
+        else RestartAutoHide();
+    }
+
+    private void ResetPin()
+    {
+        _pinned = false;
+        PinButton.IsChecked = false;
+    }
+
+    private void OnFavoriteClick(object sender, RoutedEventArgs e)
+    {
+        if (_syncingFavorite) return;
+        var word = _speakText.Trim();
+        if (word.Length == 0)
+        {
+            ApplyFavoriteGlyphs(false);
+            return;
+        }
+
+        try
+        {
+            var on = FavoriteButton.IsChecked == true || FavoriteButtonAlt.IsChecked == true;
+            if (on)
+            {
+                AppServices.Current.Wordbook.Upsert(word, _meaningJoined, _phonetic);
+                ApplyFavoriteGlyphs(true);
+            }
+            else
+            {
+                AppServices.Current.Wordbook.RemoveByWord(word);
+                ApplyFavoriteGlyphs(false);
+            }
+        }
+        catch
+        {
+            ApplyFavoriteGlyphs(AppServices.Current.Wordbook.Contains(word));
+        }
+
+        RestartAutoHide();
+    }
+
+    private void SyncFavoriteUi()
+    {
+        var on = !string.IsNullOrWhiteSpace(_speakText)
+                 && AppServices.Current.Wordbook.Contains(_speakText);
+        ApplyFavoriteGlyphs(on);
+    }
+
+    private void ApplyFavoriteGlyphs(bool on)
+    {
+        _syncingFavorite = true;
+        FavoriteButton.IsChecked = on;
+        FavoriteButtonAlt.IsChecked = on;
+        FavoriteIcon.Glyph = on ? GlyphStarFill : GlyphStar;
+        FavoriteIconAlt.Glyph = on ? GlyphStarFill : GlyphStar;
+        _syncingFavorite = false;
+    }
+
+    private void OnSpeakHeadClick(object sender, RoutedEventArgs e)
+        => Speak(_speakText);
+
+    private void OnSpeakSenseClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string tag } && !string.IsNullOrWhiteSpace(tag))
+            Speak(tag);
+        else
+            Speak(_speakText);
+    }
+
+    private void Speak(string text)
+    {
+        text = text.Trim();
         if (text.Length == 0) return;
         try
         {
-            _autoHide.Stop();
-            _autoHide.Start();
+            RestartAutoHide();
             _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text));
             _player.Play();
         }
@@ -162,6 +273,12 @@ public sealed partial class WordCaptureWindow : Window
         {
             StatusText.Text = "朗读失败: " + ex.Message;
         }
+    }
+
+    private void RestartAutoHide()
+    {
+        _autoHide.Stop();
+        if (!_pinned) _autoHide.Start();
     }
 
     private void PositionNear(int screenX, int screenY)
@@ -197,7 +314,9 @@ public sealed partial class WordCaptureWindow : Window
 
     public void HideQuiet()
     {
+        _lookupSeq++; // invalidate in-flight lookup
         _autoHide.Stop();
+        ResetPin();
         try { _player.Pause(); } catch { /* ignore */ }
         try { AppWindow.Hide(); } catch { /* ignore */ }
     }

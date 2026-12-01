@@ -14,6 +14,7 @@ public sealed partial class SettingsWindow : Window
     private string? _hotkeyRecordingPrevious;
     private DispatcherTimer? _hotkeyPollTimer;
     private readonly HashSet<int> _hotkeyPollSeen = [];
+    private bool _updateApplying;
     private const string HotkeyEmptyLabel = "点击设置快捷键";
     private const string HotkeyRecordingLabel = "按下快捷键…";
 
@@ -67,8 +68,20 @@ public sealed partial class SettingsWindow : Window
             ? Visibility.Visible
             : Visibility.Collapsed;
         RefreshOfflinePackUi();
-        UpdateStatusText.Text = $"当前版本 {_services.Updates.CurrentVersionDisplay}";
-        ApplyUpdateButton.Visibility = Visibility.Collapsed;
+        // Keep update UI across Activated reloads — otherwise "立即更新" vanishes after
+        // a successful check / confirm dialog and feels like a check-forever loop.
+        // While downloading, leave progress text alone.
+        if (!_updateApplying)
+        {
+            if (_services.Updates.LastCheck is { } last)
+                ApplyUpdateOutcome(last);
+            else
+            {
+                UpdateStatusText.Text = $"当前版本 {_services.Updates.CurrentVersionDisplay}";
+                ApplyUpdateButton.Visibility = Visibility.Collapsed;
+                UpdateNotesText.Visibility = Visibility.Collapsed;
+            }
+        }
         _loadingUi = false;
     }
 
@@ -107,84 +120,86 @@ public sealed partial class SettingsWindow : Window
     {
         if (_loadingUi) return;
 
-        // Merge onto latest disk settings so main-window lang/pin edits aren't clobbered.
-        var prev = _services.Store.LoadSettings();
-        var prevHotkey = prev.Hotkey;
-        var prevCopy = prev.CopyHotkey;
-        var prevPopup = prev.PopupShortcut;
+        string prevHotkey = "";
+        string prevCopy = "";
+        string? prevPopup = null;
+        var recording = _hotkeyRecordingButton is not null;
+        var nextHotkey = recording ? null : ReadHotkeyButton(HotkeyButton) ?? "";
+        var nextCopy = recording ? null : ReadHotkeyButton(CopyHotkeyButton) ?? "";
+        var nextPopup = recording ? null : ReadHotkeyButton(PopupHotkeyButton);
+        var conflict = !recording && HasHotkeyConflict(nextHotkey, nextCopy, nextPopup);
 
-        prev.Autostart = AutostartSwitch.IsOn;
-        prev.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
-        prev.WordCaptureEnabled = WordCaptureSwitch.IsOn;
-        prev.DisableWinKey = DisableWinKeySwitch.IsOn;
-        prev.CustomProxy = CustomProxyBox.Text.Trim();
-        prev.LlmConfig.BaseUrl = LlmBaseUrlBox.Text.Trim();
-        prev.LlmConfig.ApiKey = LlmApiKeyBox.Password;
-        prev.LlmConfig.Model = LlmModelBox.Text.Trim();
-        prev.AutoCheckUpdates = AutoUpdateSwitch.IsOn;
-        prev.TextTranslateEngine = EngineLlm.IsChecked == true
-            ? TextTranslateEngine.Llm
-            : EngineOffline.IsChecked == true
-                ? TextTranslateEngine.Offline
-                : TextTranslateEngine.Bing;
-        if (ProxyCustom.IsChecked == true) prev.ProxyMode = ProxyMode.Custom;
-        else if (ProxyNone.IsChecked == true) prev.ProxyMode = ProxyMode.None;
-        else prev.ProxyMode = ProxyMode.System;
-
-        _settings = prev;
-
-        if (_hotkeyRecordingButton is not null)
+        _settings = _services.Store.Update(prev =>
         {
-            _services.Store.SaveSettings(_settings);
-            _services.ApplyAutostart(_settings.Autostart);
-            return;
-        }
+            prevHotkey = prev.Hotkey;
+            prevCopy = prev.CopyHotkey;
+            prevPopup = prev.PopupShortcut;
 
-        var nextHotkey = ReadHotkeyButton(HotkeyButton) ?? "";
-        var nextCopy = ReadHotkeyButton(CopyHotkeyButton) ?? "";
-        var nextPopup = ReadHotkeyButton(PopupHotkeyButton);
+            prev.Autostart = AutostartSwitch.IsOn;
+            prev.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
+            prev.WordCaptureEnabled = WordCaptureSwitch.IsOn;
+            prev.DisableWinKey = DisableWinKeySwitch.IsOn;
+            prev.CustomProxy = CustomProxyBox.Text.Trim();
+            prev.LlmConfig.BaseUrl = LlmBaseUrlBox.Text.Trim();
+            prev.LlmConfig.ApiKey = LlmApiKeyBox.Password;
+            prev.LlmConfig.Model = LlmModelBox.Text.Trim();
+            prev.AutoCheckUpdates = AutoUpdateSwitch.IsOn;
+            prev.TextTranslateEngine = EngineLlm.IsChecked == true
+                ? TextTranslateEngine.Llm
+                : EngineOffline.IsChecked == true
+                    ? TextTranslateEngine.Offline
+                    : TextTranslateEngine.Bing;
+            if (ProxyCustom.IsChecked == true) prev.ProxyMode = ProxyMode.Custom;
+            else if (ProxyNone.IsChecked == true) prev.ProxyMode = ProxyMode.None;
+            else prev.ProxyMode = ProxyMode.System;
 
-        if (HasHotkeyConflict(nextHotkey, nextCopy, nextPopup))
+            if (recording || conflict) return;
+            prev.Hotkey = nextHotkey ?? "";
+            prev.CopyHotkey = nextCopy ?? "";
+            prev.PopupShortcut = nextPopup;
+        });
+
+        if (conflict)
         {
             SetLocalStatus("热键冲突：同一快捷键不能用于多项，请改其中一个");
             SetHotkeyButton(HotkeyButton, string.IsNullOrEmpty(prevHotkey) ? null : prevHotkey);
             SetHotkeyButton(CopyHotkeyButton, string.IsNullOrEmpty(prevCopy) ? null : prevCopy);
             SetHotkeyButton(PopupHotkeyButton, prevPopup);
-            _settings.Hotkey = prevHotkey;
-            _settings.CopyHotkey = prevCopy;
-            _settings.PopupShortcut = prevPopup;
-            _services.Store.SaveSettings(_settings);
             _services.ApplyAutostart(_settings.Autostart);
             _services.ReregisterHotkeys(_settings);
             return;
         }
 
-        _settings.Hotkey = nextHotkey;
-        _settings.CopyHotkey = nextCopy;
-        _settings.PopupShortcut = nextPopup;
         _services.ApplyAutostart(_settings.Autostart);
+        if (recording) return;
 
         if (!_services.TryReregisterHotkeys(_settings, out var failed) && failed.Count > 0)
         {
-            if (failed.Exists(f => f.StartsWith("截屏翻译", StringComparison.Ordinal)))
+            _settings = _services.Store.Update(s =>
             {
-                _settings.Hotkey = prevHotkey;
-                SetHotkeyButton(HotkeyButton, string.IsNullOrEmpty(prevHotkey) ? null : prevHotkey);
-            }
-            if (failed.Exists(f => f.StartsWith("OCR 复制", StringComparison.Ordinal)))
-            {
-                _settings.CopyHotkey = prevCopy;
-                SetHotkeyButton(CopyHotkeyButton, string.IsNullOrEmpty(prevCopy) ? null : prevCopy);
-            }
-            if (failed.Exists(f => f.StartsWith("弹出主窗", StringComparison.Ordinal)))
-            {
-                _settings.PopupShortcut = prevPopup;
-                SetHotkeyButton(PopupHotkeyButton, prevPopup);
-            }
+                if (failed.Exists(f => f.StartsWith("截屏翻译", StringComparison.Ordinal)))
+                {
+                    s.Hotkey = prevHotkey;
+                    SetHotkeyButton(HotkeyButton, string.IsNullOrEmpty(prevHotkey) ? null : prevHotkey);
+                }
+                if (failed.Exists(f => f.StartsWith("OCR 复制", StringComparison.Ordinal)))
+                {
+                    s.CopyHotkey = prevCopy;
+                    SetHotkeyButton(CopyHotkeyButton, string.IsNullOrEmpty(prevCopy) ? null : prevCopy);
+                }
+                if (failed.Exists(f => f.StartsWith("弹出主窗", StringComparison.Ordinal)))
+                {
+                    s.PopupShortcut = prevPopup;
+                    SetHotkeyButton(PopupHotkeyButton, prevPopup);
+                }
+            });
             _services.ReregisterHotkeys(_settings);
         }
-
-        _services.Store.SaveSettings(_settings);
+        else
+        {
+            // Persist any Canonicalize() mutations from TryReregisterHotkeys.
+            _services.Store.SaveSettings(_settings);
+        }
     }
 
     private static bool HasHotkeyConflict(string? a, string? b, string? c)
@@ -269,9 +284,7 @@ public sealed partial class SettingsWindow : Window
     private void OnLlmApiKeyChanged(object sender, RoutedEventArgs e)
     {
         if (_loadingUi) return;
-        var s = _services.Store.LoadSettings();
-        s.LlmConfig.ApiKey = LlmApiKeyBox.Password;
-        _services.Store.SaveSettings(s);
+        _services.Store.Update(s => s.LlmConfig.ApiKey = LlmApiKeyBox.Password);
     }
 
     private static void SetHotkeyButton(Button button, string? combo)
@@ -422,6 +435,14 @@ public sealed partial class SettingsWindow : Window
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
+        // Already know there's an update — don't make the user re-check; go install.
+        if (_services.Updates.HasPendingUpdate
+            && _services.Updates.LastCheck?.Kind == UpdateCheckKind.UpdateAvailable)
+        {
+            OnApplyUpdateClick(sender, e);
+            return;
+        }
+
         CheckUpdateButton.IsEnabled = false;
         ApplyUpdateButton.IsEnabled = false;
         UpdateStatusText.Text = "正在检查更新…";
@@ -432,7 +453,7 @@ public sealed partial class SettingsWindow : Window
             ApplyUpdateOutcome(outcome);
             SetLocalStatus(outcome.Kind switch
             {
-                UpdateCheckKind.UpdateAvailable => $"发现新版本 v{outcome.RemoteVersion}",
+                UpdateCheckKind.UpdateAvailable => $"发现新版本 v{outcome.RemoteVersion}，点「立即更新并重启」安装",
                 UpdateCheckKind.Failed => outcome.Message.Split('\n')[0],
                 _ => "已是最新版本",
             });
@@ -456,17 +477,33 @@ public sealed partial class SettingsWindow : Window
             XamlRoot = Content.XamlRoot,
         };
         if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+        {
+            // Dialog steals activation — re-apply so "立即更新" stays visible.
+            if (_services.Updates.LastCheck is { } last)
+                ApplyUpdateOutcome(last);
             return;
+        }
 
+        _updateApplying = true;
         CheckUpdateButton.IsEnabled = false;
         ApplyUpdateButton.IsEnabled = false;
         UpdateStatusText.Text = "正在下载更新…";
         var progress = new Progress<int>(p =>
-            DispatcherQueue.TryEnqueue(() => UpdateStatusText.Text = $"正在下载更新… {p}%"));
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_updateApplying)
+                    UpdateStatusText.Text = $"正在下载更新… {p}%";
+            }));
         var result = await _services.Updates.DownloadAndApplyAsync(progress);
-        UpdateStatusText.Text = result.Message;
-        SetLocalStatus(result.Message);
+        // ApplyUpdatesAndRestart normally exits; if we are still here, re-enable UI.
+        _updateApplying = false;
+        UpdateStatusText.Text = result.Started
+            ? result.Message + "（未自动重启，请重试或手动安装）"
+            : result.Message;
+        SetLocalStatus(UpdateStatusText.Text);
         CheckUpdateButton.IsEnabled = true;
         ApplyUpdateButton.IsEnabled = true;
+        if (_services.Updates.LastCheck is { } lastCheck)
+            ApplyUpdateOutcome(lastCheck);
     }
 }

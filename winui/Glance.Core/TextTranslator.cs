@@ -22,20 +22,14 @@ public sealed class TextTranslator
         CancellationToken ct = default)
     {
         if (settings.TextTranslateEngine == TextTranslateEngine.Offline)
-        {
-            var offlineOnly = await _offline.TranslateAsync(text, from, to, settings, ct);
-            offlineOnly.SourceEngine = "离线";
-            return offlineOnly;
-        }
+            return await _offline.TranslateAsync(text, from, to, settings, ct);
 
         Exception? onlineError = null;
         try
         {
-            var result = settings.TextTranslateEngine == TextTranslateEngine.Llm
+            return settings.TextTranslateEngine == TextTranslateEngine.Llm
                 ? await _llm.TranslateAsync(text, from, to, settings, ct)
                 : await _bing.TranslateAsync(text, from, to, settings, ct);
-            result.SourceEngine = settings.TextTranslateEngine == TextTranslateEngine.Llm ? "AI 大模型" : "必应";
-            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -47,9 +41,7 @@ public sealed class TextTranslator
         {
             try
             {
-                var fallback = await _offline.TranslateAsync(text, from, to, settings, ct);
-                fallback.SourceEngine = "离线";
-                return fallback;
+                return await _offline.TranslateAsync(text, from, to, settings, ct);
             }
             catch (Exception offlineEx) when (offlineEx is not OperationCanceledException)
             {

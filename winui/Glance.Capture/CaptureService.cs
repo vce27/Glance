@@ -53,9 +53,7 @@ public sealed class CaptureService
                 {
                     try
                     {
-                        var s = _store.LoadSettings();
-                        s.ShowCompareOverlay = show;
-                        _store.SaveSettings(s);
+                        _store.Update(s => s.ShowCompareOverlay = show);
                         ComparePreferenceChanged?.Invoke(show);
                     }
                     catch { /* ignore */ }

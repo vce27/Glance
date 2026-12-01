@@ -23,17 +23,10 @@ internal static class UiaSelectionReader
             if (hr != 0 || uiaObj is not IUIAutomation uia)
                 return null;
 
+            // Point only — GetFocusedElement() often returns another window's stale selection.
             hr = uia.ElementFromPoint(new TagPoint { x = screenX, y = screenY }, out var elPtr);
             if (hr == 0 && elPtr != IntPtr.Zero)
-            {
-                var fromPoint = ReadSelection(elPtr);
-                if (!string.IsNullOrWhiteSpace(fromPoint))
-                    return fromPoint;
-            }
-
-            hr = uia.GetFocusedElement(out var focusedPtr);
-            if (hr == 0 && focusedPtr != IntPtr.Zero)
-                return ReadSelection(focusedPtr);
+                return ReadSelection(elPtr);
 
             return null;
         }

@@ -81,22 +81,19 @@ public sealed class OfflineTranslateClient : IDisposable
         static bool IsEn(string lang) =>
             lang.Equals("en", StringComparison.OrdinalIgnoreCase)
             || lang.StartsWith("en-", StringComparison.OrdinalIgnoreCase);
+        static bool IsAuto(string lang) => lang is "auto" or "";
 
         var fromLang = from;
         var toLang = to;
-        if (fromLang is "auto" or "")
+        if (IsAuto(fromLang))
             fromLang = LooksMostlyChinese(text) ? "zh" : "en";
 
-        if (IsZh(fromLang) && (IsEn(toLang) || toLang is "auto" or ""))
+        if (IsZh(fromLang) && (IsEn(toLang) || IsAuto(toLang)))
             return "zh-en";
-        if (IsEn(fromLang) && (IsZh(toLang) || toLang is "auto" or ""))
+        if (IsEn(fromLang) && (IsZh(toLang) || IsAuto(toLang)))
             return "en-zh";
-        if (IsZh(toLang) && !IsZh(fromLang))
-            return "en-zh";
-        if (IsEn(toLang) && !IsEn(fromLang))
-            return "zh-en";
 
-        return LooksMostlyChinese(text) ? "zh-en" : "en-zh";
+        throw new InvalidOperationException("离线翻译仅支持英↔中，请改用语向或切换在线引擎");
     }
 
     private static bool LooksMostlyChinese(string text)

@@ -73,8 +73,6 @@ public sealed class TextTranslationResult
     public string TranslatedText { get; set; } = "";
     /// <summary>Target-side romanization from Bing (Chinese pinyin, Japanese romaji, …).</summary>
     public string Transliteration { get; set; } = "";
-    /// <summary>Which engine produced this result (必应 / AI 大模型 / 离线).</summary>
-    public string SourceEngine { get; set; } = "";
 }
 
 public enum CaptureMode

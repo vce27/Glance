@@ -23,6 +23,11 @@ public sealed class AppUpdateService
 
     public bool IsInstalled => _mgr.IsInstalled;
 
+    /// <summary>Last check result — settings UI restores "立即更新" from this across focus changes.</summary>
+    public UpdateCheckOutcome? LastCheck { get; private set; }
+
+    public bool HasPendingUpdate => _pending is not null;
+
     public string CurrentVersionDisplay
     {
         get
@@ -37,7 +42,7 @@ public sealed class AppUpdateService
     {
         if (!_mgr.IsInstalled)
         {
-            return new UpdateCheckOutcome(
+            return LastCheck = new UpdateCheckOutcome(
                 UpdateCheckKind.NotInstalled,
                 CurrentVersionDisplay,
                 null,
@@ -51,7 +56,7 @@ public sealed class AppUpdateService
             _pending = info;
             if (info is null)
             {
-                return new UpdateCheckOutcome(
+                return LastCheck = new UpdateCheckOutcome(
                     UpdateCheckKind.UpToDate,
                     CurrentVersionDisplay,
                     null,
@@ -63,7 +68,7 @@ public sealed class AppUpdateService
             var message = string.IsNullOrWhiteSpace(notes)
                 ? $"发现新版本 {remote}"
                 : $"发现新版本 {remote}\n\n更新说明：\n{notes}";
-            return new UpdateCheckOutcome(
+            return LastCheck = new UpdateCheckOutcome(
                 UpdateCheckKind.UpdateAvailable,
                 CurrentVersionDisplay,
                 remote,
@@ -73,7 +78,7 @@ public sealed class AppUpdateService
         catch (Exception ex)
         {
             Debug.WriteLine("update check failed: " + ex);
-            return new UpdateCheckOutcome(
+            return LastCheck = new UpdateCheckOutcome(
                 UpdateCheckKind.Failed,
                 CurrentVersionDisplay,
                 null,

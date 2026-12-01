@@ -23,7 +23,7 @@
                     Opacity="0.65"
                     FontSize="12"
                     TextWrapping="Wrap"
-                    Text="拖选单词弹出词典。浏览器用复制取词；终端/IDE 用屏幕识字（需联网），不会发送 Ctrl+C。主窗口工具栏也可开关。" />
+                    Text="按有道划词方式：明显拖选单词后弹出词典（单击不触发）。浏览器用复制取词；终端/IDE 用屏幕识字（需联网），不会发送 Ctrl+C。" />
 
                 <ToggleSwitch
                     x:Name="DisableWinKeySwitch"
