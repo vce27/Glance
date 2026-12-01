@@ -351,8 +351,26 @@ public sealed partial class MainPage : Page
     private async Task AutoCheckUpdatesAsync()
     {
         var outcome = await _services.Updates.CheckAsync();
-        if (outcome.Kind == UpdateCheckKind.UpdateAvailable)
-            _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}（设置里可更新）");
+        if (outcome.Kind != UpdateCheckKind.UpdateAvailable)
+            return;
+
+        _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}，正在后台下载…");
+        _services.Updates.StateChanged += OnUpdateDownloadState;
+    }
+
+    private void OnUpdateDownloadState()
+    {
+        var u = _services.Updates;
+        if (u.IsDownloadReady)
+        {
+            _services.Updates.StateChanged -= OnUpdateDownloadState;
+            _services.ReportStatus($"新版本 v{u.LastCheck?.RemoteVersion} 已下载，打开设置点「安装并重启」");
+        }
+        else if (!string.IsNullOrWhiteSpace(u.DownloadError))
+        {
+            _services.Updates.StateChanged -= OnUpdateDownloadState;
+            _services.ReportStatus($"更新下载失败，可在设置里手动下载安装包");
+        }
     }
 
     private async void OnCaptureClick(object sender, RoutedEventArgs e)

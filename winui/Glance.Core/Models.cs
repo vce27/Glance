@@ -36,7 +36,7 @@ public sealed class TranslatorSettings
     public bool PinOnTop { get; set; }
     /// <summary>light | dark</summary>
     public string UiTheme { get; set; } = "light";
-    /// <summary>Check GitHub for Velopack updates once after startup.</summary>
+    /// <summary>Check GitHub for Velopack updates after startup and preload the package.</summary>
     public bool AutoCheckUpdates { get; set; } = true;
     /// <summary>Show translation compare card under the screenshot selection.</summary>
     public bool ShowCompareOverlay { get; set; } = true;

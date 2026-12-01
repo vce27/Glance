@@ -98,7 +98,7 @@
                 <TextBlock FontWeight="SemiBold" Text="应用更新" />
                 <ToggleSwitch
                     x:Name="AutoUpdateSwitch"
-                    Header="自动检查"
+                    Header="自动检查并预下载"
                     OffContent="关"
                     OnContent="开"
                     Toggled="OnToggle" />
@@ -113,8 +113,14 @@
                     <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
                     <Button
                         x:Name="ApplyUpdateButton"
-                        Content="立即更新并重启"
+                        Content="安装并重启"
                         Click="OnApplyUpdateClick"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Visibility="Collapsed" />
+                    <Button
+                        x:Name="ManualDownloadButton"
+                        Content="手动下载安装包"
+                        Click="OnManualDownloadClick"
                         Visibility="Collapsed" />
                 </StackPanel>
 

@@ -62,7 +62,7 @@ public static class Program
             return 0;
 
         var progress = new Progress<int>(p => Console.WriteLine($"download={p}%"));
-        var result = await updates.DownloadAndApplyAsync(progress);
+        var result = await updates.ApplyAsync(progress);
         Console.WriteLine(result.Message);
         // ApplyUpdatesAndRestart normally exits; if we return, it failed.
         return result.Started ? 0 : 2;

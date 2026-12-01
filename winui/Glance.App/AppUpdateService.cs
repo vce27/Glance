@@ -9,24 +9,56 @@ public sealed class AppUpdateService
 {
     /// <summary>GitHub repo that hosts Velopack release assets.</summary>
     public const string GitHubRepoUrl = "https://github.com/vce27/Glance";
+    public const string LatestSetupUrl = GitHubRepoUrl + "/releases/latest/download/Glance-win-Setup.exe";
+    public const string LatestReleasePageUrl = GitHubRepoUrl + "/releases/latest";
 
     private readonly UpdateManager _mgr;
+    private readonly object _gate = new();
     private UpdateInfo? _pending;
+    private int _downloadSeq;
+    private bool _downloadReady;
+    private bool _downloading;
+    private int _downloadProgress;
+    private string? _downloadError;
 
     public AppUpdateService(string? localSourceOverride = null)
     {
+        // Large nupkg (~100MB): parallel Range download; JSON feed stays single-stream fallback.
+        IFileDownloader downloader = new MultiThreadFileDownloader(parts: 8);
         IUpdateSource source = !string.IsNullOrWhiteSpace(localSourceOverride)
             ? new SimpleFileSource(new DirectoryInfo(localSourceOverride))
-            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false);
+            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false, downloader: downloader);
         _mgr = new UpdateManager(source);
     }
 
     public bool IsInstalled => _mgr.IsInstalled;
 
-    /// <summary>Last check result — settings UI restores "立即更新" from this across focus changes.</summary>
     public UpdateCheckOutcome? LastCheck { get; private set; }
 
     public bool HasPendingUpdate => _pending is not null;
+
+    public bool IsDownloading
+    {
+        get { lock (_gate) return _downloading; }
+    }
+
+    public bool IsDownloadReady
+    {
+        get { lock (_gate) return _downloadReady; }
+    }
+
+    public int DownloadProgress
+    {
+        get { lock (_gate) return _downloadProgress; }
+    }
+
+    public string? DownloadError
+    {
+        get { lock (_gate) return _downloadError; }
+    }
+
+    /// <summary>Raised on any download state change (progress / ready / failed).</summary>
+    public event Action? StateChanged;
 
     public string CurrentVersionDisplay
     {
@@ -53,7 +85,21 @@ public sealed class AppUpdateService
         {
             ct.ThrowIfCancellationRequested();
             var info = await _mgr.CheckForUpdatesAsync().ConfigureAwait(false);
-            _pending = info;
+            lock (_gate)
+            {
+                _pending = info;
+                // New remote version invalidates a previous preload.
+                if (info is null
+                    || (_downloadReady
+                        && LastCheck?.RemoteVersion is { } prev
+                        && prev != info.TargetFullRelease.Version.ToString()))
+                {
+                    _downloadReady = false;
+                    _downloadProgress = 0;
+                    _downloadError = null;
+                }
+            }
+
             if (info is null)
             {
                 return LastCheck = new UpdateCheckOutcome(
@@ -68,12 +114,16 @@ public sealed class AppUpdateService
             var message = string.IsNullOrWhiteSpace(notes)
                 ? $"发现新版本 {remote}"
                 : $"发现新版本 {remote}\n\n更新说明：\n{notes}";
-            return LastCheck = new UpdateCheckOutcome(
+            LastCheck = new UpdateCheckOutcome(
                 UpdateCheckKind.UpdateAvailable,
                 CurrentVersionDisplay,
                 remote,
                 message,
                 notes);
+
+            // Fire-and-forget preload so install is one click.
+            StartBackgroundDownload();
+            return LastCheck;
         }
         catch (Exception ex)
         {
@@ -86,7 +136,64 @@ public sealed class AppUpdateService
         }
     }
 
-    public async Task<UpdateApplyOutcome> DownloadAndApplyAsync(
+    public void StartBackgroundDownload()
+    {
+        UpdateInfo? info;
+        int seq;
+        lock (_gate)
+        {
+            info = _pending;
+            if (info is null || _downloadReady || _downloading) return;
+            _downloading = true;
+            _downloadProgress = 0;
+            _downloadError = null;
+            seq = ++_downloadSeq;
+        }
+        RaiseStateChanged();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _mgr.DownloadUpdatesAsync(
+                    info,
+                    p =>
+                    {
+                        lock (_gate)
+                        {
+                            if (seq != _downloadSeq) return;
+                            _downloadProgress = p;
+                        }
+                        RaiseStateChanged();
+                    }).ConfigureAwait(false);
+
+                lock (_gate)
+                {
+                    if (seq != _downloadSeq) return;
+                    _downloadReady = true;
+                    _downloading = false;
+                    _downloadProgress = 100;
+                    _downloadError = null;
+                }
+                RaiseStateChanged();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("update preload failed: " + ex);
+                lock (_gate)
+                {
+                    if (seq != _downloadSeq) return;
+                    _downloading = false;
+                    _downloadReady = false;
+                    _downloadError = ex.Message;
+                }
+                RaiseStateChanged();
+            }
+        });
+    }
+
+    /// <summary>Install already-downloaded update (or download then install).</summary>
+    public async Task<UpdateApplyOutcome> ApplyAsync(
         IProgress<int>? progress = null,
         CancellationToken ct = default)
     {
@@ -100,10 +207,34 @@ public sealed class AppUpdateService
                 return new UpdateApplyOutcome(false, "当前已是最新版本");
 
             _pending = info;
-            await _mgr.DownloadUpdatesAsync(
-                info,
-                p => progress?.Report(p),
-                ct).ConfigureAwait(false);
+
+            bool ready;
+            lock (_gate) ready = _downloadReady;
+            if (!ready)
+            {
+                lock (_gate)
+                {
+                    _downloading = true;
+                    _downloadError = null;
+                }
+                RaiseStateChanged();
+                await _mgr.DownloadUpdatesAsync(
+                    info,
+                    p =>
+                    {
+                        progress?.Report(p);
+                        lock (_gate) _downloadProgress = p;
+                        RaiseStateChanged();
+                    },
+                    ct).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _downloadReady = true;
+                    _downloading = false;
+                    _downloadProgress = 100;
+                }
+                RaiseStateChanged();
+            }
 
             _mgr.ApplyUpdatesAndRestart(info.TargetFullRelease);
             return new UpdateApplyOutcome(true, "正在安装更新并重启…");
@@ -111,8 +242,50 @@ public sealed class AppUpdateService
         catch (Exception ex)
         {
             Debug.WriteLine("update apply failed: " + ex);
+            lock (_gate)
+            {
+                _downloading = false;
+                _downloadError = ex.Message;
+            }
+            RaiseStateChanged();
             return new UpdateApplyOutcome(false, "更新失败: " + ex.Message);
         }
+    }
+
+    [Obsolete("Use ApplyAsync")]
+    public Task<UpdateApplyOutcome> DownloadAndApplyAsync(
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
+        => ApplyAsync(progress, ct);
+
+    public static void OpenManualSetupDownload()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = LatestSetupUrl,
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = LatestReleasePageUrl,
+                    UseShellExecute = true,
+                });
+            }
+            catch { /* ignore */ }
+        }
+    }
+
+    private void RaiseStateChanged()
+    {
+        try { StateChanged?.Invoke(); }
+        catch { /* ignore */ }
     }
 
     private static string? SanitizeReleaseNotes(string? markdown)
