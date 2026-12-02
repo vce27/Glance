@@ -25,8 +25,11 @@ public sealed partial class SettingsWindow : Window
         ToolWindow.Configure(this, "设置", 440, 640);
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated)
-                ReloadFromStore();
+            // Don't clobber in-progress edits or hotkey recording.
+            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            if (_hotkeyRecordingButton is not null) return;
+            if (HasUnsavedEdits()) return;
+            ReloadFromStore();
         };
         Closed += (_, _) =>
         {
@@ -49,6 +52,23 @@ public sealed partial class SettingsWindow : Window
 
     public void CancelTransientUi() => CancelHotkeyRecording(restore: true);
 
+    /// <summary>
+    /// True when text fields differ from last loaded/persisted settings
+    /// (toggle/radio changes Persist immediately; these only flush on LostFocus).
+    /// </summary>
+    private bool HasUnsavedEdits()
+    {
+        if (!string.Equals(CustomProxyBox.Text.Trim(), _settings.CustomProxy ?? "", StringComparison.Ordinal))
+            return true;
+        if (!string.Equals(LlmBaseUrlBox.Text.Trim(), _settings.LlmConfig.BaseUrl ?? "", StringComparison.Ordinal))
+            return true;
+        if (!string.Equals(LlmModelBox.Text.Trim(), _settings.LlmConfig.Model ?? "", StringComparison.Ordinal))
+            return true;
+        if (!string.Equals(LlmApiKeyBox.Password, _settings.LlmConfig.ApiKey ?? "", StringComparison.Ordinal))
+            return true;
+        return false;
+    }
+
     private void ReloadFromStore()
     {
         _loadingUi = true;
@@ -56,7 +76,10 @@ public sealed partial class SettingsWindow : Window
         AutostartSwitch.IsOn = _settings.Autostart;
         CompareOverlaySwitch.IsOn = _settings.ShowCompareOverlay;
         WordCaptureSwitch.IsOn = _settings.WordCaptureEnabled;
-        DisableWinKeySwitch.IsOn = _settings.DisableWinKey;
+        ApplyWordCaptureModeUi(_settings.WordCaptureMode);
+        WordCaptureModePanel.Visibility = _settings.WordCaptureEnabled
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         AutoUpdateSwitch.IsOn = _settings.AutoCheckUpdates;
         SetHotkeyButton(HotkeyButton, HotkeyParser.Canonicalize(_settings.Hotkey));
         SetHotkeyButton(CopyHotkeyButton, HotkeyParser.Canonicalize(_settings.CopyHotkey));
@@ -67,30 +90,15 @@ public sealed partial class SettingsWindow : Window
         LlmModelBox.Text = _settings.LlmConfig.Model;
         if (_settings.TextTranslateEngine == TextTranslateEngine.Llm)
             EngineLlm.IsChecked = true;
-        else if (_settings.TextTranslateEngine == TextTranslateEngine.Offline)
-            EngineOffline.IsChecked = true;
         else
             EngineBing.IsChecked = true;
         ApplyProxyUi();
         LlmPanel.Visibility = _settings.TextTranslateEngine == TextTranslateEngine.Llm
             ? Visibility.Visible
             : Visibility.Collapsed;
-        RefreshOfflinePackUi();
         if (!_updateApplying)
             RefreshUpdateUi();
         _loadingUi = false;
-    }
-
-    private void RefreshOfflinePackUi()
-    {
-        var pack = _services.Translator.Offline.Pack;
-        var installed = pack.IsInstalled();
-        OfflinePackStatusText.Text = installed
-            ? "语言包已安装 · 断网自动启用"
-            : "未安装语言包（可选，约 390MB）";
-        OfflinePackDownloadButton.Content = installed ? "重新下载语言包" : "下载英↔中语言包";
-        OfflinePackDeleteButton.IsEnabled = installed;
-        OfflinePackProgress.Visibility = Visibility.Collapsed;
     }
 
     private void ApplyProxyUi()
@@ -134,7 +142,7 @@ public sealed partial class SettingsWindow : Window
             prev.Autostart = AutostartSwitch.IsOn;
             prev.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
             prev.WordCaptureEnabled = WordCaptureSwitch.IsOn;
-            prev.DisableWinKey = DisableWinKeySwitch.IsOn;
+            prev.WordCaptureMode = ReadWordCaptureMode();
             prev.CustomProxy = CustomProxyBox.Text.Trim();
             prev.LlmConfig.BaseUrl = LlmBaseUrlBox.Text.Trim();
             prev.LlmConfig.ApiKey = LlmApiKeyBox.Password;
@@ -142,9 +150,7 @@ public sealed partial class SettingsWindow : Window
             prev.AutoCheckUpdates = AutoUpdateSwitch.IsOn;
             prev.TextTranslateEngine = EngineLlm.IsChecked == true
                 ? TextTranslateEngine.Llm
-                : EngineOffline.IsChecked == true
-                    ? TextTranslateEngine.Offline
-                    : TextTranslateEngine.Bing;
+                : TextTranslateEngine.Bing;
             if (ProxyCustom.IsChecked == true) prev.ProxyMode = ProxyMode.Custom;
             else if (ProxyNone.IsChecked == true) prev.ProxyMode = ProxyMode.None;
             else prev.ProxyMode = ProxyMode.System;
@@ -221,44 +227,6 @@ public sealed partial class SettingsWindow : Window
         Persist();
     }
 
-    private async void OnOfflinePackDownloadClick(object sender, RoutedEventArgs e)
-    {
-        OfflinePackDownloadButton.IsEnabled = false;
-        OfflinePackDeleteButton.IsEnabled = false;
-        OfflinePackProgress.Visibility = Visibility.Visible;
-        OfflinePackProgress.Value = 0;
-        OfflinePackStatusText.Text = "正在下载语言包…";
-        try
-        {
-            var progress = new Progress<OfflineMtProgress>(p =>
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    OfflinePackProgress.Value = p.Percent;
-                    OfflinePackStatusText.Text = p.Message;
-                }));
-            await _services.Translator.Offline.Pack.InstallAsync(null, progress);
-            SetLocalStatus("离线语言包已安装");
-        }
-        catch (Exception ex)
-        {
-            OfflinePackStatusText.Text = "下载失败: " + ex.Message;
-            SetLocalStatus("语言包下载失败");
-        }
-        finally
-        {
-            OfflinePackDownloadButton.IsEnabled = true;
-            RefreshOfflinePackUi();
-        }
-    }
-
-    private void OnOfflinePackDeleteClick(object sender, RoutedEventArgs e)
-    {
-        _services.Translator.Offline.Pack.Uninstall();
-        _services.Translator.ResetOffline();
-        RefreshOfflinePackUi();
-        SetLocalStatus("已删除离线语言包");
-    }
-
     private void OnProxyChanged(object sender, RoutedEventArgs e)
     {
         if (_loadingUi) return;
@@ -272,9 +240,42 @@ public sealed partial class SettingsWindow : Window
     {
         Persist();
         if (ReferenceEquals(sender, WordCaptureSwitch))
-            _services.ApplyWordCapture(WordCaptureSwitch.IsOn);
-        if (ReferenceEquals(sender, DisableWinKeySwitch))
-            _services.ApplyWinKeyBlock(DisableWinKeySwitch.IsOn);
+        {
+            WordCaptureModePanel.Visibility = WordCaptureSwitch.IsOn
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            _services.ApplyWordCapture(WordCaptureSwitch.IsOn, ReadWordCaptureMode());
+        }
+    }
+
+    private void OnWordCaptureModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingUi) return;
+        Persist();
+        _services.ApplyWordCapture(WordCaptureSwitch.IsOn, ReadWordCaptureMode());
+    }
+
+    private void ApplyWordCaptureModeUi(WordCaptureMode mode)
+    {
+        switch (mode)
+        {
+            case WordCaptureMode.Auto:
+                CaptureModeAuto.IsChecked = true;
+                break;
+            case WordCaptureMode.DoubleCtrl:
+                CaptureModeDoubleCtrl.IsChecked = true;
+                break;
+            default:
+                CaptureModeIcon.IsChecked = true;
+                break;
+        }
+    }
+
+    private WordCaptureMode ReadWordCaptureMode()
+    {
+        if (CaptureModeAuto.IsChecked == true) return WordCaptureMode.Auto;
+        if (CaptureModeDoubleCtrl.IsChecked == true) return WordCaptureMode.DoubleCtrl;
+        return WordCaptureMode.Icon;
     }
 
     private void OnLlmApiKeyChanged(object sender, RoutedEventArgs e)

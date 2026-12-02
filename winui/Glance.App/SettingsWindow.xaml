@@ -19,49 +19,36 @@
                     OffContent="关"
                     OnContent="开"
                     Toggled="OnToggle" />
-                <TextBlock
-                    Opacity="0.65"
-                    FontSize="12"
-                    TextWrapping="Wrap"
-                    Text="按有道划词方式：明显拖选单词后弹出词典（单击不触发）。浏览器用复制取词；终端/IDE 用屏幕识字（需联网），不会发送 Ctrl+C。" />
-
-                <ToggleSwitch
-                    x:Name="DisableWinKeySwitch"
-                    Header="禁用 Win 键"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
-                <TextBlock
-                    Opacity="0.65"
-                    FontSize="12"
-                    TextWrapping="Wrap"
-                    Text="开启后屏蔽左右 Win 键，避免误触开始菜单（Glance 运行期间生效）。" />
-
-                <TextBlock Text="文本引擎" />
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />
-                    <RadioButton x:Name="EngineLlm" Content="AI 大模型" GroupName="Engine" Checked="OnEngineChanged" />
-                    <RadioButton x:Name="EngineOffline" Content="仅离线" GroupName="Engine" Checked="OnEngineChanged" />
-                </StackPanel>
-                <StackPanel x:Name="OfflinePanel" Spacing="6">
-                    <TextBlock
-                        x:Name="OfflinePackStatusText"
-                        Opacity="0.85"
-                        TextWrapping="Wrap"
-                        Text="未安装语言包" />
-                    <ProgressBar
-                        x:Name="OfflinePackProgress"
-                        Maximum="100"
-                        Visibility="Collapsed" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="OfflinePackDownloadButton" Content="下载英↔中语言包" Click="OnOfflinePackDownloadClick" />
-                        <Button x:Name="OfflinePackDeleteButton" Content="删除" Click="OnOfflinePackDeleteClick" />
+                <StackPanel x:Name="WordCaptureModePanel" Spacing="4" Margin="0,0,0,0">
+                    <TextBlock Opacity="0.8" Text="展示方式" />
+                    <StackPanel Orientation="Vertical" Spacing="2">
+                        <RadioButton
+                            x:Name="CaptureModeIcon"
+                            Content="出现划词图标（悬停查看）"
+                            GroupName="WordCaptureMode"
+                            Checked="OnWordCaptureModeChanged" />
+                        <RadioButton
+                            x:Name="CaptureModeAuto"
+                            Content="选中后直接展示释义"
+                            GroupName="WordCaptureMode"
+                            Checked="OnWordCaptureModeChanged" />
+                        <RadioButton
+                            x:Name="CaptureModeDoubleCtrl"
+                            Content="选中后双击 Ctrl 展示"
+                            GroupName="WordCaptureMode"
+                            Checked="OnWordCaptureModeChanged" />
                     </StackPanel>
                     <TextBlock
                         Opacity="0.65"
                         FontSize="12"
                         TextWrapping="Wrap"
-                        Text="下载一次即可。必应/AI 失败或断网时自动改用离线，无需切换引擎。截屏 OCR 仍需联网。" />
+                        Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。" />
+                </StackPanel>
+
+                <TextBlock Text="文本引擎" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />
+                    <RadioButton x:Name="EngineLlm" Content="AI 大模型" GroupName="Engine" Checked="OnEngineChanged" />
                 </StackPanel>
 
                 <TextBlock Text="代理" />

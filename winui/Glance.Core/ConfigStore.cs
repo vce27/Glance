@@ -70,11 +70,12 @@ public sealed class ConfigStore
         var json = File.ReadAllText(_settingsFile);
         try
         {
-            return JsonSerializer.Deserialize<TranslatorSettings>(json, JsonOptions) ?? new TranslatorSettings();
+            var settings = JsonSerializer.Deserialize<TranslatorSettings>(json, JsonOptions) ?? new TranslatorSettings();
+            return StripRemovedSettings(settings, json);
         }
         catch (JsonException)
         {
-            // Old builds stored removed engines (google/microsoft/…). Coerce to Bing and retry.
+            // Old builds stored removed engines (google/microsoft/offline/…). Coerce to Bing and retry.
             var node = JsonNode.Parse(json);
             if (node is JsonObject obj)
                 obj["textTranslateEngine"] = "bing";
@@ -87,5 +88,20 @@ public sealed class ConfigStore
     {
         Directory.CreateDirectory(_baseDir);
         File.WriteAllText(_settingsFile, JsonSerializer.Serialize(settings, JsonOptions));
+    }
+
+    /// <summary>Drop obsolete keys from older installs without failing deserialize.</summary>
+    private static TranslatorSettings StripRemovedSettings(TranslatorSettings settings, string rawJson)
+    {
+        // "offline" engine / disableWinKey may still be in file; engine already coerced by enum or catch.
+        try
+        {
+            var node = JsonNode.Parse(rawJson) as JsonObject;
+            var engine = node?["textTranslateEngine"]?.ToString();
+            if (string.Equals(engine, "offline", StringComparison.OrdinalIgnoreCase))
+                settings.TextTranslateEngine = TextTranslateEngine.Bing;
+        }
+        catch { /* ignore */ }
+        return settings;
     }
 }

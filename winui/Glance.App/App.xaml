@@ -153,7 +153,8 @@
                 <Setter Property="Template" Value="{StaticResource GlanceGhostIconButtonTemplate}" />
             </Style>
 
-            <!-- Chrome-less pane editor: text sits in the card, no nested TextBox frame. -->
+            <!-- Chrome-less pane editor: text sits in the card, no nested TextBox frame.
+                 Theme brush overrides stay on each TextBox.Resources (Style has no Resources in WinUI). -->
             <Style x:Key="GlancePaneTextBoxStyle" TargetType="TextBox">
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />

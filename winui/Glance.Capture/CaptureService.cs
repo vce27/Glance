@@ -9,6 +9,10 @@ public sealed class CaptureSessionResult
     public bool Cancelled { get; init; }
     public TranslationResponse? Translation { get; init; }
     public string? CopiedText { get; init; }
+    /// <summary>User chose「送入主窗」— fill MainPage Input/Output.</summary>
+    public bool ApplyToMain { get; init; }
+    /// <summary>OCR-copy mode wrote the clipboard; do not show or fill the main window.</summary>
+    public bool ClipboardOnly { get; init; }
 }
 
 /// <summary>
@@ -77,9 +81,8 @@ public sealed class CaptureService
 
                     if (overlay.Result is null || overlay.Result.Kind == CaptureOverlayResultKind.Cancelled)
                     {
-                        tcs.TrySetResult(lastTranslation is null
-                            ? new CaptureSessionResult { Cancelled = true }
-                            : new CaptureSessionResult { Translation = lastTranslation, Cancelled = false });
+                        // Dismiss without「送入主窗」— leave main pane untouched.
+                        tcs.TrySetResult(new CaptureSessionResult { Cancelled = true });
                         return;
                     }
 
@@ -96,9 +99,7 @@ public sealed class CaptureService
                     }
                     catch (OperationCanceledException)
                     {
-                        tcs.TrySetResult(lastTranslation is null
-                            ? new CaptureSessionResult { Cancelled = true }
-                            : new CaptureSessionResult { Translation = lastTranslation, Cancelled = false });
+                        tcs.TrySetResult(new CaptureSessionResult { Cancelled = true });
                         return;
                     }
                     catch (Exception ex)
@@ -122,7 +123,12 @@ public sealed class CaptureService
                             try { Clipboard.SetText(text); } catch { /* ignore */ }
                         }
                         overlay.Finish(CaptureOverlayResultKind.Cancelled);
-                        tcs.TrySetResult(new CaptureSessionResult { CopiedText = text, Cancelled = false });
+                        tcs.TrySetResult(new CaptureSessionResult
+                        {
+                            CopiedText = text,
+                            ClipboardOnly = true,
+                            Cancelled = false,
+                        });
                         return;
                     }
 
@@ -148,6 +154,7 @@ public sealed class CaptureService
                         {
                             CopiedText = text ?? "",
                             Translation = lastTranslation,
+                            ApplyToMain = true,
                             Cancelled = false,
                         });
                         return;
@@ -158,7 +165,7 @@ public sealed class CaptureService
 
                     if (overlay.Result?.Kind == CaptureOverlayResultKind.Cancelled)
                     {
-                        tcs.TrySetResult(new CaptureSessionResult { Translation = lastTranslation, Cancelled = false });
+                        tcs.TrySetResult(new CaptureSessionResult { Cancelled = true });
                         return;
                     }
 
@@ -168,9 +175,7 @@ public sealed class CaptureService
                     break;
                 }
 
-                tcs.TrySetResult(lastTranslation is null
-                    ? new CaptureSessionResult { Cancelled = true }
-                    : new CaptureSessionResult { Translation = lastTranslation, Cancelled = false });
+                tcs.TrySetResult(new CaptureSessionResult { Cancelled = true });
             }
             catch (Exception ex)
             {

@@ -75,8 +75,10 @@ public sealed partial class MainPage : Page
     private TranslatorSettings _settings = new();
     private int _translateSeq;
     private DispatcherTimer? _debounce;
+    private DispatcherTimer? _statusClear;
     private bool _loadingUi;
     private bool _syncingFavorite;
+    private bool _suppressInputTranslate;
     private bool _ttsPlaying;
     private Button? _ttsActiveButton;
     private string _phonetic = "";
@@ -97,14 +99,17 @@ public sealed partial class MainPage : Page
     {
         _loadingUi = true;
         foreach (var (value, label) in Languages)
-        {
             FromLangBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        foreach (var (value, label) in Languages)
+        {
+            if (value == "auto") continue; // 目标语不能是「自动检测」
             ToLangBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
         }
 
         _settings = _services.Store.LoadSettings();
         SelectLang(FromLangBox, _settings.FromLang);
-        SelectLang(ToLangBox, _settings.ToLang);
+        var toLang = _settings.ToLang is "auto" or "" ? "zh-CHS" : _settings.ToLang;
+        SelectLang(ToLangBox, toLang);
         WordCaptureButton.IsChecked = _settings.WordCaptureEnabled;
         PinButton.IsChecked = _settings.PinOnTop;
         UpdateThemeButtonGlyph();
@@ -119,14 +124,16 @@ public sealed partial class MainPage : Page
             WordCaptureButton.IsChecked = on;
             ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
         });
+        _services.WordbookChanged += () => DispatcherQueue.TryEnqueue(SyncFavoriteButton);
         _loadingUi = false;
 
         if (_settings.AutoCheckUpdates)
             _ = AutoCheckUpdatesAsync();
     }
 
-    private void SetStatus(string? message)
+    private void SetStatus(string? message, bool autoClear = false)
     {
+        _statusClear?.Stop();
         if (string.IsNullOrWhiteSpace(message))
         {
             ClearStatus();
@@ -137,21 +144,43 @@ public sealed partial class MainPage : Page
         StatusText.Visibility = Visibility.Visible;
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();
+
+        // Transient success toasts — don't keep the window tall.
+        var transient = autoClear
+            || message.StartsWith("已", StringComparison.Ordinal)
+            || message.Contains("已开启", StringComparison.Ordinal)
+            || message.Contains("已关闭", StringComparison.Ordinal)
+            || message.Contains("已复制", StringComparison.Ordinal)
+            || message.Contains("已加入", StringComparison.Ordinal)
+            || message.Contains("已移出", StringComparison.Ordinal)
+            || message.Contains("已送入", StringComparison.Ordinal);
+        if (!transient) return;
+
+        _statusClear ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
+        _statusClear.Tick -= StatusClearTick;
+        _statusClear.Tick += StatusClearTick;
+        _statusClear.Start();
+    }
+
+    private void StatusClearTick(object? sender, object e)
+    {
+        _statusClear?.Stop();
+        ClearStatus();
     }
 
     private void ClearStatus()
     {
+        _statusClear?.Stop();
         StatusText.Text = "";
         StatusText.Visibility = Visibility.Collapsed;
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();
     }
 
-    private string EngineLabel(TextTranslateEngine engine) => engine switch
+    private static string EngineLabel(TextTranslateEngine engine) => engine switch
     {
         TextTranslateEngine.Llm => "AI 大模型",
-        TextTranslateEngine.Offline => "仅离线",
-        _ => _services.Translator.Offline.Pack.IsInstalled() ? "必应（可离线备用）" : "必应",
+        _ => "必应",
     };
 
     private void RefreshToolbarTooltips()
@@ -194,7 +223,8 @@ public sealed partial class MainPage : Page
         _settings = _services.Store.Update(s =>
         {
             s.FromLang = LangValue(FromLangBox);
-            s.ToLang = LangValue(ToLangBox);
+            var to = LangValue(ToLangBox);
+            s.ToLang = to is "auto" or "" ? "zh-CHS" : to;
             s.PinOnTop = PinButton.IsChecked == true;
             s.UiTheme = _settings.UiTheme;
         });
@@ -212,10 +242,19 @@ public sealed partial class MainPage : Page
         AnimateSwapIcon();
         var from = LangValue(FromLangBox);
         var to = LangValue(ToLangBox);
-        if (from == "auto") from = "en";
+        // auto → infer from current input so we don't always collapse to English.
+        if (from == "auto")
+        {
+            var sample = InputBox.Text?.Trim() ?? "";
+            from = LooksChinese(sample) ? "zh-CHS" : "en";
+        }
+        // Target list has no auto — if somehow swapped into From, keep a real code.
+        if (to == "auto") to = "zh-CHS";
         SelectLang(FromLangBox, to);
-        SelectLang(ToLangBox, from);
+        SelectLang(ToLangBox, from == "auto" ? "en" : from);
+        _suppressInputTranslate = true;
         (InputBox.Text, OutputBox.Text) = (OutputBox.Text, InputBox.Text);
+        _suppressInputTranslate = false;
         (InputPinyinText.Text, OutputPinyinText.Text) = (OutputPinyinText.Text, InputPinyinText.Text);
         InputPinyinText.Visibility = string.IsNullOrWhiteSpace(InputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
         OutputPinyinText.Visibility = string.IsNullOrWhiteSpace(OutputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
@@ -323,7 +362,7 @@ public sealed partial class MainPage : Page
                 ApplyFavoriteUi(false);
                 SetStatus("已移出生词本");
             }
-            _services.RefreshWordbookWindow();
+            _services.NotifyWordbookChanged();
         }
         catch (Exception ex)
         {
@@ -378,9 +417,13 @@ public sealed partial class MainPage : Page
 
     private void ApplyCaptureResult(CaptureSessionResult result)
     {
+        // Only「送入主窗」reaches here; cancel / overlay-browse / OCR-copy are filtered upstream.
+        if (!result.ApplyToMain) return;
+
         // Invalidate in-flight typed translates so they cannot overwrite OCR output.
         var seq = ++_translateSeq;
         _phoneticSeq++;
+        _debounce?.Stop();
 
         var source = result.CopiedText?.Trim() ?? "";
         var target = "";
@@ -397,21 +440,32 @@ public sealed partial class MainPage : Page
                 .Where(s => !string.IsNullOrWhiteSpace(s)));
         }
 
-        if (!string.IsNullOrWhiteSpace(source))
-        {
-            InputBox.Text = source;
-            InputBox.Focus(FocusState.Programmatic);
-            _ = RefreshDictAsync(source.Trim(), seq);
-        }
-        else
-        {
-            ClearDict();
-        }
+        SetSidePinyin(InputPinyinText, "");
+        SetSidePinyin(OutputPinyinText, "");
 
-        if (!string.IsNullOrWhiteSpace(target))
+        _suppressInputTranslate = true;
+        try
         {
-            OutputBox.Text = target;
-            SetStatus("截屏翻译完成 · 有道 OCR");
+            if (!string.IsNullOrWhiteSpace(source))
+            {
+                InputBox.Text = source;
+                InputBox.Focus(FocusState.Programmatic);
+                _ = RefreshDictAsync(source.Trim(), seq);
+            }
+            else
+            {
+                ClearDict();
+            }
+
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                OutputBox.Text = target;
+                SetStatus("截屏翻译完成 · 有道 OCR");
+            }
+        }
+        finally
+        {
+            _suppressInputTranslate = false;
         }
     }
 
@@ -502,6 +556,7 @@ public sealed partial class MainPage : Page
     private void OnInputChanged(object sender, TextChangedEventArgs e)
     {
         SyncFavoriteButton();
+        if (_suppressInputTranslate) return;
         _debounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _debounce.Tick -= DebounceTick;
         _debounce.Tick += DebounceTick;

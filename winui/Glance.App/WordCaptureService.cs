@@ -7,9 +7,9 @@ using Glance.Core;
 namespace Glance.App;
 
 /// <summary>
-/// Global select-to-lookup.
-/// Policy (有道-style): never synthesize Ctrl+C unless the host is a known browser.
-/// Native edits use WM_COPY; Chromium terminals/IDEs (Termark/Cursor/…) never get keystrokes.
+/// Global select-to-lookup, aligned with 有道划词:
+/// mouse-up after drag/double-click → UIA → WM_COPY → Ctrl+C (clipboard restored) → OCR.
+/// Ctrl+C is how Youdao works "everywhere"; we only skip known terminals (SIGINT).
 /// </summary>
 internal sealed class WordCaptureService : IDisposable
 {
@@ -20,24 +20,33 @@ internal sealed class WordCaptureService : IDisposable
     private const int WmQuit = 0x0012;
     private const int WmAppCapture = 0x8001; // WM_APP+1 — run capture on the STA hook thread
     private const int GaRoot = 2;
-    // 有道划词：需要明显拖选，单击/轻抖不弹。8px 在高 DPI 下几乎等于点击。
-    private const int MinDragPx = 24;
-    private const int MinOcrDragPx = 36;
+    // 有道：轻微拖选即取词；纯单击仍忽略。
+    private const int MinDragPx = 6;
+    private const int MinOcrDragPx = 20;
     // Match YoudaoDictClient limits so we don't popup then show「未找到释义」.
     private const int MaxChars = 40;
-    private const int FireCooldownMs = 200;
+    private const int FireCooldownMs = 120;
+    private const int DoubleClickSlopPx = 6;
+    private const int WhKeyboardLl = 13;
+    private const int WmKeyUp = 0x0101;
+    private const int WmSysKeyUp = 0x0105;
+    private const int VkControl = 0x11;
+    private const int VkLControl = 0xA2;
+    private const int VkRControl = 0xA3;
+    private const int DoubleCtrlGapMs = 420;
+    private const int ArmedTtlMs = 8000;
 
     /// <summary>
-    /// Ctrl+C is only safe for real browsers. Electron terminals share Chrome_WidgetWin_1
-    /// with Chrome — denylisting Termark/Warp forever cannot scale; allowlist browsers instead.
+    /// Processes where Ctrl+C is SIGINT / interrupt — never synthesize keys.
+    /// Editors (Cursor/Code/…) stay allowed: same as Youdao, Ctrl+C = copy.
     /// </summary>
-    private static readonly HashSet<string> CtrlCSafeBrowsers = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> CtrlCUnsafeTerminals = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chrome", "msedge", "brave", "brave-browser",
-        "opera", "opera_browser", "vivaldi", "chromium", "arc",
-        "firefox", "firefox-esr", "waterfox", "librewolf", "zen",
-        "qqbrowser", "360chrome", "360se", "sogouexplorer", "maxthon",
-        "dragon", "yandex", "avastbrowser", "island", "dia",
+        "windowsterminal", "wt", "openconsole", "conhost",
+        "termark", "hyper", "alacritty", "wezterm", "wezterm-gui",
+        "mintty", "conemu", "conemu64", "tabby", "warp", "war.exe",
+        "kitty", "putty", "securecrt", "xshell", "mobaxterm",
+        "fluent-terminal", "terminus", "electerm",
     };
 
     private static readonly Regex WordLike = new(
@@ -46,18 +55,30 @@ internal sealed class WordCaptureService : IDisposable
 
     private readonly object _gate = new();
     private IntPtr _hook;
+    private IntPtr _kbHook;
     private HookProc? _proc;
+    private HookProc? _kbProc;
     private Thread? _thread;
     private uint _threadId;
     private volatile bool _enabled;
     private volatile bool _stop;
+    private volatile WordCaptureMode _mode = WordCaptureMode.Icon;
     private int _downX, _downY;
     private int _dragX0, _dragY0;
     private bool _down;
+    private bool _armedDoubleClick;
+    private long _lastClickMs;
+    private int _lastClickX, _lastClickY;
     private long _lastFireMs;
     private int _captureSeq;
+    private long _lastCtrlUpMs;
+    private string? _armedText;
+    private int _armedX, _armedY;
+    private long _armedAtMs;
 
     public event Action<string, int, int>? SelectionCaptured;
+
+    public void SetMode(WordCaptureMode mode) => _mode = mode;
 
     /// <summary>Any left-button down while capture is enabled (for dismissing the popup).</summary>
     public event Action<int, int>? PointerDown;
@@ -96,6 +117,7 @@ internal sealed class WordCaptureService : IDisposable
         _stop = true;
         _enabled = false;
         _down = false;
+        ClearArmed();
         uint tid = 0;
         lock (_gate) tid = _threadId;
         if (tid != 0)
@@ -105,6 +127,7 @@ internal sealed class WordCaptureService : IDisposable
         {
             _thread = null;
             _hook = IntPtr.Zero;
+            _kbHook = IntPtr.Zero;
             _threadId = 0;
         }
     }
@@ -115,7 +138,9 @@ internal sealed class WordCaptureService : IDisposable
     {
         _threadId = GetCurrentThreadId();
         _proc = HookCallback;
+        _kbProc = KeyboardHookCallback;
         _hook = SetWindowsHookEx(WhMouseLl, _proc, GetModuleHandle(null), 0);
+        _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
         try
         {
             while (!_stop && GetMessage(out var msg, IntPtr.Zero, 0, 0))
@@ -132,12 +157,69 @@ internal sealed class WordCaptureService : IDisposable
         }
         finally
         {
+            if (_kbHook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_kbHook);
+                _kbHook = IntPtr.Zero;
+            }
             if (_hook != IntPtr.Zero)
             {
                 UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
             }
             _threadId = 0;
+        }
+    }
+
+    private IntPtr KeyboardHookCallback(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code >= 0 && _enabled && _mode == WordCaptureMode.DoubleCtrl)
+        {
+            var msg = wParam.ToInt32();
+            if (msg is WmKeyUp or WmSysKeyUp)
+            {
+                var info = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
+                if (info.VkCode is VkControl or VkLControl or VkRControl)
+                    OnCtrlUp();
+            }
+        }
+        return CallNextHookEx(_kbHook, code, wParam, lParam);
+    }
+
+    private void OnCtrlUp()
+    {
+        var now = Environment.TickCount64;
+        var gap = now - _lastCtrlUpMs;
+        _lastCtrlUpMs = now;
+        if (gap is <= 0 or > DoubleCtrlGapMs) return;
+
+        string? text;
+        int x, y;
+        lock (_gate)
+        {
+            if (_armedText is null || now - _armedAtMs > ArmedTtlMs) return;
+            text = _armedText;
+            x = _armedX;
+            y = _armedY;
+            _armedText = null;
+        }
+        if (text is null) return;
+        SelectionCaptured?.Invoke(text, x, y);
+    }
+
+    private void ClearArmed()
+    {
+        lock (_gate) _armedText = null;
+    }
+
+    private void ArmForDoubleCtrl(string text, int screenX, int screenY)
+    {
+        lock (_gate)
+        {
+            _armedText = text;
+            _armedX = screenX;
+            _armedY = screenY;
+            _armedAtMs = Environment.TickCount64;
         }
     }
 
@@ -152,8 +234,18 @@ internal sealed class WordCaptureService : IDisposable
                 _down = true;
                 _downX = info.pt.X;
                 _downY = info.pt.Y;
+                var nowClick = Environment.TickCount64;
+                var dblMs = GetDoubleClickTime();
+                _armedDoubleClick = nowClick - _lastClickMs <= dblMs
+                                    && Math.Abs(info.pt.X - _lastClickX) <= DoubleClickSlopPx
+                                    && Math.Abs(info.pt.Y - _lastClickY) <= DoubleClickSlopPx;
+                _lastClickMs = nowClick;
+                _lastClickX = info.pt.X;
+                _lastClickY = info.pt.Y;
                 // Invalidate in-flight OCR so a late result cannot reopen a dismissed popup.
                 Interlocked.Increment(ref _captureSeq);
+                // New click cancels a waiting「双击 Ctrl」arm (有道同理).
+                ClearArmed();
                 try { PointerDown?.Invoke(info.pt.X, info.pt.Y); } catch { /* ignore */ }
             }
             else if (msg == WmLButtonUp && _down)
@@ -161,7 +253,8 @@ internal sealed class WordCaptureService : IDisposable
                 _down = false;
                 var dx = Math.Abs(info.pt.X - _downX);
                 var dy = Math.Abs(info.pt.Y - _downY);
-                if (dx >= MinDragPx || dy >= MinDragPx)
+                // 有道：拖选或双击选中单词后松手即取词。
+                if (_armedDoubleClick || dx >= MinDragPx || dy >= MinDragPx)
                 {
                     _dragX0 = _downX;
                     _dragY0 = _downY;
@@ -169,6 +262,7 @@ internal sealed class WordCaptureService : IDisposable
                     PostThreadMessage(
                         unchecked((int)_threadId), WmAppCapture, (IntPtr)info.pt.X, (IntPtr)info.pt.Y);
                 }
+                _armedDoubleClick = false;
             }
         }
         return CallNextHookEx(_hook, code, wParam, lParam);
@@ -193,20 +287,12 @@ internal sealed class WordCaptureService : IDisposable
                     return;
             }
 
-            // Allowlist: Ctrl+C only for known browsers. Unknown Electron (Termark etc.) → no keys.
+            // 有道专利/实测链路：先读选区，再 Ctrl+C（并还原剪贴板），最后 OCR。
             var allowCtrlC = CanUseCtrlC(fg, rootAtPoint);
-            var chromium = IsChromiumShell(fg) || IsChromiumShell(rootAtPoint);
-
-            string? text = null;
-
-            if (!chromium)
-            {
-                // Native Edit/RichEdit — WM_COPY first, no keystrokes.
-                text = TryCopyViaWmCopy(atPoint);
-            }
+            string? text = UiaSelectionReader.TryRead(screenX, screenY);
 
             if (string.IsNullOrWhiteSpace(text))
-                text = UiaSelectionReader.TryRead(screenX, screenY);
+                text = TryCopyViaWmCopy(atPoint);
 
             if (string.IsNullOrWhiteSpace(text) && allowCtrlC)
                 text = StealSelectionText();
@@ -217,8 +303,7 @@ internal sealed class WordCaptureService : IDisposable
                 return;
             }
 
-            // Terminals / Electron shells: no Ctrl+C — OCR the drag band (有道划词同思路).
-            // OCR 比剪贴板更易误触，要求更大拖选，避免左键点一下就截图翻译。
+            // Terminals / non-selectable hosts: OCR the drag band.
             if (TryOcrRegionAsync is null) return;
             var x0 = _dragX0;
             var y0 = _dragY0;
@@ -263,6 +348,12 @@ internal sealed class WordCaptureService : IDisposable
             if (!WordLike.IsMatch(text) && !LooksChinese(text)) return;
         }
 
+        if (_mode == WordCaptureMode.DoubleCtrl)
+        {
+            ArmForDoubleCtrl(text, screenX, screenY);
+            return;
+        }
+
         SelectionCaptured?.Invoke(text, screenX, screenY);
     }
 
@@ -277,9 +368,7 @@ internal sealed class WordCaptureService : IDisposable
     private static bool LooksChinese(string text) => TextScript.LooksChinese(text);
 
     /// <summary>
-    /// Ctrl+C only when we know the host treats it as "copy", not SIGINT.
-    /// Chromium/Electron shells (same HWND class as Chrome) require a browser allowlist.
-    /// Classic consoles never get Ctrl+C.
+    /// Youdao-style: Ctrl+C almost everywhere. Skip only consoles / terminal apps (SIGINT).
     /// </summary>
     private static bool CanUseCtrlC(IntPtr fg, IntPtr rootAtPoint)
     {
@@ -287,17 +376,12 @@ internal sealed class WordCaptureService : IDisposable
         {
             if (hwnd == IntPtr.Zero) continue;
             if (IsTerminalWindowClass(hwnd)) return false;
+            if (IsUnsafeTerminalProcess(hwnd)) return false;
         }
-
-        var shell = fg != IntPtr.Zero ? fg : rootAtPoint;
-        if (IsChromiumShell(shell) || IsChromiumShell(rootAtPoint))
-            return IsKnownBrowserProcess(shell != IntPtr.Zero ? shell : rootAtPoint);
-
-        // Native non-console apps (Notepad, Word, …): Ctrl+C is copy.
         return true;
     }
 
-    private static bool IsKnownBrowserProcess(IntPtr hwnd)
+    private static bool IsUnsafeTerminalProcess(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return false;
         GetWindowThreadProcessId(hwnd, out var pid);
@@ -305,7 +389,7 @@ internal sealed class WordCaptureService : IDisposable
         try
         {
             using var proc = Process.GetProcessById((int)pid);
-            return CtrlCSafeBrowsers.Contains(proc.ProcessName);
+            return CtrlCUnsafeTerminals.Contains(proc.ProcessName);
         }
         catch
         {
@@ -324,17 +408,6 @@ internal sealed class WordCaptureService : IDisposable
                || name.Contains("Terminal", StringComparison.OrdinalIgnoreCase)
                || name.StartsWith("ConEmu", StringComparison.OrdinalIgnoreCase)
                || name.Equals("mintty", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsChromiumShell(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero) return false;
-        var cls = new StringBuilder(256);
-        if (GetClassName(hwnd, cls, cls.Capacity) <= 0) return false;
-        var name = cls.ToString();
-        return name.Equals("Chrome_WidgetWin_1", StringComparison.OrdinalIgnoreCase)
-               || name.Equals("Chrome_WidgetWin_0", StringComparison.OrdinalIgnoreCase)
-               || name.Equals("Electron_BrowserWnd", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -482,6 +555,16 @@ internal sealed class WordCaptureService : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct KbdLlHookStruct
+    {
+        public int VkCode;
+        public int ScanCode;
+        public int Flags;
+        public int Time;
+        public UIntPtr DwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct Msg
     {
         public IntPtr hwnd;
@@ -542,6 +625,9 @@ internal sealed class WordCaptureService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool OpenClipboard(IntPtr hWndNewOwner);

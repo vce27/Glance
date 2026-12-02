@@ -6,163 +6,159 @@
     xmlns:local="using:Glance.App"
     Title="Glance 划词">
 
-    <!-- Full-bleed opaque root so nothing under the window shows through. -->
-    <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Border
+            x:Name="PanelBorder"
             Margin="1"
-            Padding="12,10,12,10"
+            Padding="10,8,8,8"
             Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
-            CornerRadius="10">
-            <StackPanel Spacing="8" MaxWidth="340">
-                <!-- Title row: like 有道划词 chrome -->
-                <Grid>
+            CornerRadius="8">
+            <StackPanel Spacing="2" MaxWidth="320">
+                <!-- Headword + actions (drag from headword; no wasted title strip) -->
+                <Grid x:Name="DragRegion" ColumnSpacing="2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock
-                        VerticalAlignment="Center"
-                        FontSize="12"
-                        Opacity="0.55"
-                        Text="Glance 划词" />
-                    <ToggleButton
-                        x:Name="PinButton"
-                        Grid.Column="1"
-                        Click="OnPinClick"
-                        Style="{StaticResource GlanceFavoriteToggleStyle}"
-                        ToolTipService.ToolTip="钉住弹窗">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="12" Glyph="&#xE840;" />
-                    </ToggleButton>
+                        x:Name="HeadwordText"
+                        FontSize="18"
+                        FontWeight="SemiBold"
+                        TextWrapping="WrapWholeWords"
+                        VerticalAlignment="Center" />
                     <Button
-                        Grid.Column="2"
-                        Click="OnCloseClick"
+                        x:Name="CopyButton"
+                        Grid.Column="1"
+                        Click="OnCopyClick"
                         Style="{StaticResource GlancePaneActionButtonStyle}"
-                        ToolTipService.ToolTip="关闭"
-                        Margin="2,0,0,0">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="11" Glyph="&#xE711;" />
+                        ToolTipService.ToolTip="复制释义"
+                        Width="26" Height="26" Padding="0"
+                        VerticalAlignment="Top">
+                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="11" Glyph="&#xE8C8;" />
                     </Button>
-                </Grid>
-
-                <!-- Headword -->
-                <TextBlock
-                    x:Name="HeadwordText"
-                    FontSize="20"
-                    FontWeight="SemiBold"
-                    TextWrapping="Wrap" />
-
-                <!-- Phonetic + star + speak (有道: /cè shì/ ★ 🔊) -->
-                <Grid x:Name="PhoneticRow" Visibility="Collapsed">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock
-                        x:Name="PhoneticText"
-                        VerticalAlignment="Center"
-                        FontSize="12"
-                        Opacity="0.7"
-                        TextWrapping="Wrap" />
                     <ToggleButton
                         x:Name="FavoriteButton"
-                        Grid.Column="1"
+                        Grid.Column="2"
                         Click="OnFavoriteClick"
                         Style="{StaticResource GlanceFavoriteToggleStyle}"
                         ToolTipService.ToolTip="加入生词本"
-                        Margin="4,0,0,0">
+                        Width="26" Height="26" Padding="0"
+                        VerticalAlignment="Top">
                         <FontIcon
                             x:Name="FavoriteIcon"
                             FontFamily="Segoe Fluent Icons"
-                            FontSize="13"
+                            FontSize="12"
                             Glyph="&#xE734;" />
                     </ToggleButton>
                     <Button
-                        x:Name="SpeakButton"
-                        Grid.Column="2"
-                        Click="OnSpeakHeadClick"
+                        x:Name="PinButton"
+                        Grid.Column="3"
+                        Click="OnPinClick"
                         Style="{StaticResource GlancePaneActionButtonStyle}"
-                        ToolTipService.ToolTip="朗读"
-                        Margin="2,0,0,0">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="13" Glyph="&#xE767;" />
+                        ToolTipService.ToolTip="钉住弹窗"
+                        Width="26" Height="26" Padding="0"
+                        VerticalAlignment="Top">
+                        <FontIcon x:Name="PinIcon" FontFamily="Segoe Fluent Icons" FontSize="11" Glyph="&#xE840;" />
+                    </Button>
+                    <Button
+                        Grid.Column="4"
+                        Click="OnCloseClick"
+                        Style="{StaticResource GlancePaneActionButtonStyle}"
+                        ToolTipService.ToolTip="关闭"
+                        Width="26" Height="26" Padding="0"
+                        VerticalAlignment="Top">
+                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="10" Glyph="&#xE711;" />
                     </Button>
                 </Grid>
 
-                <!-- Actions when phonetic missing: still show star + speak -->
-                <StackPanel
-                    x:Name="HeadActionsRow"
-                    Orientation="Horizontal"
-                    Spacing="2"
-                    HorizontalAlignment="Right"
-                    Visibility="Collapsed">
-                    <ToggleButton
-                        x:Name="FavoriteButtonAlt"
-                        Click="OnFavoriteClick"
-                        Style="{StaticResource GlanceFavoriteToggleStyle}"
-                        ToolTipService.ToolTip="加入生词本">
-                        <FontIcon
-                            x:Name="FavoriteIconAlt"
-                            FontFamily="Segoe Fluent Icons"
-                            FontSize="13"
-                            Glyph="&#xE734;" />
-                    </ToggleButton>
-                    <Button
-                        Click="OnSpeakHeadClick"
-                        Style="{StaticResource GlancePaneActionButtonStyle}"
-                        ToolTipService.ToolTip="朗读">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="13" Glyph="&#xE767;" />
-                    </Button>
+                <!-- 英 / 美 同一行，贴近有道 -->
+                <StackPanel x:Name="PhoneticPanel" Orientation="Horizontal" Spacing="12" Visibility="Collapsed" Margin="0,2,0,0">
+                    <StackPanel x:Name="UkRow" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
+                        <TextBlock VerticalAlignment="Center" FontSize="11" Opacity="0.5" Text="英" />
+                        <TextBlock x:Name="UkPhoneText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
+                        <Button
+                            Click="OnSpeakUkClick"
+                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            ToolTipService.ToolTip="英音"
+                            Width="28" Height="28" Padding="0">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                        </Button>
+                    </StackPanel>
+                    <StackPanel x:Name="UsRow" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
+                        <TextBlock VerticalAlignment="Center" FontSize="11" Opacity="0.5" Text="美" />
+                        <TextBlock x:Name="UsPhoneText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
+                        <Button
+                            Click="OnSpeakUsClick"
+                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            ToolTipService.ToolTip="美音"
+                            Width="28" Height="28" Padding="0">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                        </Button>
+                    </StackPanel>
+                    <StackPanel x:Name="SinglePhoneRow" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
+                        <TextBlock x:Name="PhoneticText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
+                        <Button
+                            Click="OnSpeakHeadClick"
+                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            ToolTipService.ToolTip="朗读"
+                            Width="28" Height="28" Padding="0">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                        </Button>
+                    </StackPanel>
                 </StackPanel>
 
-                <ItemsControl x:Name="SenseList">
+                <ItemsControl x:Name="SenseList" Margin="0,4,0,0">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:DictSenseRow">
-                            <Grid ColumnSpacing="6" Margin="0,2">
+                            <Grid ColumnSpacing="6" Margin="0,2,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock
-                                    VerticalAlignment="Center"
+                                    VerticalAlignment="Top"
                                     FontSize="12"
                                     Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
                                     Text="{x:Bind Pos}" />
                                 <TextBlock
                                     Grid.Column="1"
-                                    VerticalAlignment="Center"
-                                    FontSize="13"
+                                    VerticalAlignment="Top"
+                                    FontSize="12"
+                                    LineHeight="18"
                                     Opacity="0.92"
                                     Text="{x:Bind Meaning}"
-                                    TextWrapping="Wrap"
-                                    MaxLines="2"
-                                    TextTrimming="CharacterEllipsis" />
-                                <Button
-                                    Grid.Column="2"
-                                    Click="OnSpeakSenseClick"
-                                    Style="{StaticResource GlancePaneActionButtonStyle}"
-                                    Tag="{x:Bind SpeakText}"
-                                    ToolTipService.ToolTip="朗读">
-                                    <FontIcon FontFamily="Segoe Fluent Icons" FontSize="12" Glyph="&#xE767;" />
-                                </Button>
+                                    TextWrapping="WrapWholeWords" />
                             </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <TextBlock
-                    x:Name="AltText"
-                    FontSize="11"
-                    Opacity="0.6"
-                    TextWrapping="Wrap"
-                    Visibility="Collapsed" />
-                <TextBlock
-                    x:Name="StatusText"
-                    FontSize="11"
-                    Opacity="0.65"
-                    TextWrapping="Wrap" />
+                <Grid Margin="0,6,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock
+                        x:Name="StatusText"
+                        FontSize="11"
+                        Opacity="0.65"
+                        TextWrapping="Wrap" />
+                    <HyperlinkButton
+                        x:Name="MoreLink"
+                        Grid.Column="1"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Bottom"
+                        Click="OnMoreClick"
+                        Padding="0"
+                        FontSize="11"
+                        Content="更多释义 >"
+                        Visibility="Collapsed" />
+                </Grid>
             </StackPanel>
         </Border>
     </Grid>

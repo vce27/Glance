@@ -23,11 +23,9 @@ public sealed class AppUpdateService
 
     public AppUpdateService(string? localSourceOverride = null)
     {
-        // Large nupkg (~100MB): parallel Range download; JSON feed stays single-stream fallback.
-        IFileDownloader downloader = new MultiThreadFileDownloader(parts: 8);
         IUpdateSource source = !string.IsNullOrWhiteSpace(localSourceOverride)
             ? new SimpleFileSource(new DirectoryInfo(localSourceOverride))
-            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false, downloader: downloader);
+            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false);
         _mgr = new UpdateManager(source);
     }
 
@@ -251,12 +249,6 @@ public sealed class AppUpdateService
             return new UpdateApplyOutcome(false, "更新失败: " + ex.Message);
         }
     }
-
-    [Obsolete("Use ApplyAsync")]
-    public Task<UpdateApplyOutcome> DownloadAndApplyAsync(
-        IProgress<int>? progress = null,
-        CancellationToken ct = default)
-        => ApplyAsync(progress, ct);
 
     public static void OpenManualSetupDownload()
     {

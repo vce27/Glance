@@ -36,16 +36,27 @@ public sealed class AppServices
     private SettingsWindow? _settingsWindow;
     private WordbookWindow? _wordbookWindow;
     private WordCaptureWindow? _wordCaptureWindow;
+    private WordCaptureIconHost? _wordCaptureIcon;
     private readonly WordCaptureService _wordCapture = new();
-    private readonly WinKeyBlockService _winKeyBlock = new();
     private readonly HotkeyWindow _hotkeys = new();
     private TrayIconHost? _tray;
     private Mutex? _singleInstance;
     private EventWaitHandle? _activateEvent;
     private volatile bool _activateStop;
     private volatile bool _pendingActivate;
+    private string? _prefetchWord;
+    private Task<DictLookup?>? _prefetchTask;
+    private CancellationTokenSource? _prefetchCts;
 
     public event Action<bool>? WordCaptureChanged;
+    /// <summary>Fired after生词本 add/remove so MainPage / 划词 star stay in sync.</summary>
+    public event Action? WordbookChanged;
+
+    public void NotifyWordbookChanged()
+    {
+        try { WordbookChanged?.Invoke(); } catch { /* ignore */ }
+        RefreshWordbookWindow();
+    }
     // Debug builds use a separate mutex so `dotnet run` / local exe does not
     // hand focus to the installed Velopack app under %LocalAppData%\Glance.
 #if DEBUG
@@ -131,8 +142,7 @@ public sealed class AppServices
         ApplyPin(settings.PinOnTop);
         ApplyAutostart(settings.Autostart);
         ReregisterHotkeys(settings);
-        ApplyWordCapture(settings.WordCaptureEnabled);
-        ApplyWinKeyBlock(settings.DisableWinKey);
+        ApplyWordCapture(settings.WordCaptureEnabled, settings.WordCaptureMode);
         _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
         _wordCapture.PointerDown += OnWordCapturePointerDown;
@@ -147,7 +157,8 @@ public sealed class AppServices
             // Close-to-tray handled in MainWindow; this is final exit.
             _hotkeys.UnregisterAll();
             _wordCapture.Dispose();
-            _winKeyBlock.Dispose();
+            _wordCaptureIcon?.Dispose();
+            _wordCaptureIcon = null;
             _tray?.Dispose();
         };
 
@@ -159,6 +170,35 @@ public sealed class AppServices
         {
             ShowMainWindow();
         }
+
+#if DEBUG
+        // GLANCE_DEBUG_LOOKUP=word → open划词图标+面板，方便本机自测拖拽/图标.
+        var debugLookup = Environment.GetEnvironmentVariable("GLANCE_DEBUG_LOOKUP");
+        if (!string.IsNullOrWhiteSpace(debugLookup))
+        {
+            var word = debugLookup.Trim();
+            var log = Path.Combine(Path.GetTempPath(), "glance-debug-lookup.txt");
+            try { File.WriteAllText(log, "env=" + word + "\n"); } catch { /* ignore */ }
+            var t = window.DispatcherQueue.CreateTimer();
+            t.Interval = TimeSpan.FromMilliseconds(800);
+            t.IsRepeating = false;
+            t.Tick += (_, _) =>
+            {
+                try
+                {
+                    _wordCaptureIcon ??= new WordCaptureIconHost(window.DispatcherQueue);
+                    _wordCaptureIcon.ShowFor(word, 420, 220, OpenWordCaptureLookup);
+                    OpenWordCaptureLookup(word, 480, 280);
+                    try { File.AppendAllText(log, "opened ok\n"); } catch { /* ignore */ }
+                }
+                catch (Exception ex)
+                {
+                    try { File.AppendAllText(log, ex.ToString()); } catch { /* ignore */ }
+                }
+            };
+            t.Start();
+        }
+#endif
     }
 
     public void ShowMainWindow()
@@ -217,19 +257,24 @@ public sealed class AppServices
         AutostartHelper.Apply(enabled, exe);
     }
 
-    public void ApplyWordCapture(bool enabled)
+    public void ApplyWordCapture(bool enabled, WordCaptureMode? mode = null)
     {
+        if (mode is { } m)
+            _wordCapture.SetMode(m);
+        else
+            _wordCapture.SetMode(Store.LoadSettings().WordCaptureMode);
         _wordCapture.SetEnabled(enabled);
         WordCaptureChanged?.Invoke(enabled);
     }
 
     public void DismissWordCapture()
     {
-        MainWindow?.DispatcherQueue.TryEnqueue(() => _wordCaptureWindow?.HideQuiet());
+        MainWindow?.DispatcherQueue.TryEnqueue(() =>
+        {
+            _wordCaptureIcon?.HideQuiet();
+            _wordCaptureWindow?.HideQuiet();
+        });
     }
-
-    public void ApplyWinKeyBlock(bool enabled)
-        => _winKeyBlock.SetEnabled(enabled);
 
     private async Task<string?> OcrDragRegionAsync(int x0, int y0, int x1, int y1)
     {
@@ -256,16 +301,74 @@ public sealed class AppServices
     {
         MainWindow?.DispatcherQueue.TryEnqueue(() =>
         {
-            _wordCaptureWindow ??= new WordCaptureWindow();
-            _wordCaptureWindow.ShowLookup(text, screenX, screenY);
+            var mode = Store.LoadSettings().WordCaptureMode;
+            _wordCaptureWindow?.HideQuiet();
+
+            // Auto / DoubleCtrl（触发后）直接出释义；Icon 模式先出 chip。
+            if (mode is WordCaptureMode.Auto or WordCaptureMode.DoubleCtrl)
+            {
+                _wordCaptureIcon?.HideQuiet();
+                StartPrefetch(text);
+                OpenWordCaptureLookup(text, screenX, screenY);
+                return;
+            }
+
+            _wordCaptureIcon ??= new WordCaptureIconHost(
+                MainWindow?.DispatcherQueue ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+            _wordCaptureIcon.ShowFor(text, screenX, screenY, OpenWordCaptureLookup, StartPrefetch);
         });
+    }
+
+    private void StartPrefetch(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0) return;
+        if (string.Equals(_prefetchWord, text, StringComparison.Ordinal)
+            && _prefetchTask is { IsCompleted: false })
+            return;
+
+        _prefetchCts?.Cancel();
+        _prefetchCts = new CancellationTokenSource();
+        var cts = _prefetchCts;
+        _prefetchWord = text;
+        _prefetchTask = Dict.LookupAsync(text, cts.Token);
+    }
+
+    private async void OpenWordCaptureLookup(string text, int screenX, int screenY)
+    {
+        _wordCaptureIcon?.HideQuiet();
+        DictLookup? hit = null;
+        var word = text.Trim();
+        var task = string.Equals(_prefetchWord, word, StringComparison.Ordinal) ? _prefetchTask : null;
+        if (task is not null)
+        {
+            try { hit = await task.ConfigureAwait(false); }
+            catch { /* live lookup in the window */ }
+        }
+
+        void Show()
+        {
+            if (_wordCaptureWindow is null)
+            {
+                _wordCaptureWindow = new WordCaptureWindow();
+                ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
+            }
+            _wordCaptureWindow.ShowLookup(text, screenX, screenY, hit);
+        }
+
+        var dq = MainWindow?.DispatcherQueue;
+        if (dq is null || dq.HasThreadAccess) Show();
+        else dq.TryEnqueue(Show);
     }
 
     private void OnWordCapturePointerDown(int screenX, int screenY)
     {
         // Terminal OCR popups often never get focus, so Deactivated never fires.
         MainWindow?.DispatcherQueue.TryEnqueue(() =>
-            _wordCaptureWindow?.DismissIfOutside(screenX, screenY));
+        {
+            _wordCaptureIcon?.DismissIfOutside(screenX, screenY);
+            _wordCaptureWindow?.DismissIfOutside(screenX, screenY);
+        });
     }
 
     public void SuspendHotkeys() => _hotkeys.UnregisterAll();
@@ -339,20 +442,29 @@ public sealed class AppServices
         try
         {
             var result = await Capture.RunAsync(mode);
-            // CopiedText is set for OCR-copy mode and overlay "send to main" (may be empty string).
-            var sentToMain = result.CopiedText is not null;
-            if (sentToMain)
+            if (result.ClipboardOnly)
+            {
+                ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
+                    ? "未识别到文字"
+                    : "已复制识别文字");
+                // Stay out of the way — don't force the main window forward.
+                showMainAfter = wasShown;
+            }
+            else if (result.ApplyToMain)
             {
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
                     ? "已打开主窗口（未识别到原文）"
                     : "已送入主窗口（可点朗读）");
-                showMainAfter = true; // even if capture started from tray/hotkey
+                showMainAfter = true;
             }
-            else if (result.Translation is not null)
-                ReportStatus("截屏翻译完成");
             else if (result.Cancelled)
                 ReportStatus("");
-            MainWindow?.DispatcherQueue.TryEnqueue(() => CaptureCompleted?.Invoke(result));
+            else if (result.Translation is not null)
+                ReportStatus("截屏翻译完成");
+
+            // Only push capture into MainPage when the user asked to apply it.
+            if (result.ApplyToMain)
+                MainWindow?.DispatcherQueue.TryEnqueue(() => CaptureCompleted?.Invoke(result));
             return result;
         }
         catch (Exception ex)
@@ -402,13 +514,15 @@ public sealed class AppServices
     {
         ToolWindow.ApplyTheme(_settingsWindow, theme);
         ToolWindow.ApplyTheme(_wordbookWindow, theme);
+        ToolWindow.ApplyTheme(_wordCaptureWindow, theme);
     }
 
     public void Quit()
     {
         _hotkeys.UnregisterAll();
         _wordCapture.Dispose();
-        _winKeyBlock.Dispose();
+        _wordCaptureIcon?.Dispose();
+        _wordCaptureIcon = null;
         _tray?.Dispose();
         ReleaseSingleInstance();
         try { _settingsWindow?.Close(); } catch { /* ignore */ }

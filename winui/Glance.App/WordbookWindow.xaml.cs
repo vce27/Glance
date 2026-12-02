@@ -72,6 +72,7 @@ public sealed partial class WordbookWindow : Window
         if (sender is not FrameworkElement { Tag: string id } || string.IsNullOrEmpty(id)) return;
         if (!AppServices.Current.Wordbook.Remove(id)) return;
         Refresh();
+        AppServices.Current.NotifyWordbookChanged();
         AppServices.Current.ReportStatus("已从生词本删除");
     }
 }

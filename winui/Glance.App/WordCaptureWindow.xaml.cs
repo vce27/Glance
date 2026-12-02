@@ -1,10 +1,16 @@
+using System.Runtime.InteropServices;
 using Glance.Core;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Media.Core;
 using Windows.Media.Playback;
+using Windows.System;
+using WinRT.Interop;
 
 namespace Glance.App;
 
@@ -12,9 +18,14 @@ public sealed partial class WordCaptureWindow : Window
 {
     private const string GlyphStar = "\uE734";
     private const string GlyphStarFill = "\uE735";
+    private const string GlyphPin = "\uE840";
+    private const string GlyphPinFill = "\uE842";
+    private const int WmNcLButtonDown = 0x00A1;
+    private const int HtCaption = 0x2;
+    private const int SwShowNoActivate = 4;
 
     private readonly MediaPlayer _player = new();
-    private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(8) };
+    private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(14) };
     private int _lookupSeq;
     private long _shownAtMs;
     private int _openX, _openY;
@@ -23,12 +34,13 @@ public sealed partial class WordCaptureWindow : Window
     private string _meaningJoined = "";
     private bool _pinned;
     private bool _syncingFavorite;
+    private bool _pointerOverPanel;
 
     public WordCaptureWindow()
     {
         InitializeComponent();
-        ExtendsContentIntoTitleBar = true;
-        // Opaque float — Mica/Acrylic lets terminal text bleed through as "残留".
+        // No extended title bar — that left a blank dead strip above the chrome.
+        ExtendsContentIntoTitleBar = false;
         SystemBackdrop = null;
         try { AppWindow.SetIcon(AppIconLoader.IconPath); } catch { /* optional */ }
         if (AppWindow.Presenter is OverlappedPresenter p)
@@ -40,25 +52,44 @@ public sealed partial class WordCaptureWindow : Window
             p.IsAlwaysOnTop = true;
         }
         AppWindow.IsShownInSwitchers = false;
-        Activated += (_, args) =>
+        try { AppWindow.Title = "Glance 划词"; } catch { /* ignore */ }
+        DragRegion.PointerPressed += OnDragPointerPressed;
+        HeadwordText.PointerPressed += OnDragPointerPressed;
+
+        // Hovering the panel pauses auto-hide (有道也不会在你看着的时候突然消失).
+        RootGrid.PointerEntered += (_, _) =>
         {
-            // 有道：未钉住时失焦关闭；钉住则保持。
-            if (!_pinned && args.WindowActivationState == WindowActivationState.Deactivated)
-                HideQuiet();
+            _pointerOverPanel = true;
+            _autoHide.Stop();
         };
+        RootGrid.PointerExited += (_, _) =>
+        {
+            _pointerOverPanel = false;
+            RestartAutoHide();
+        };
+
+        RootGrid.IsTabStop = true;
+        RootGrid.KeyDown += OnRootKeyDown;
+
+        // Don't hide on Deactivated — clicking 朗读/收藏 often blips activation and
+        // would Pause MediaPlayer mid-play. Dismiss via outside click + auto-hide instead.
         _autoHide.Tick += (_, _) =>
         {
-            if (!_pinned) HideQuiet();
+            if (!_pinned && !_pointerOverPanel) HideQuiet();
         };
+
+        void OnWordbookChanged() => DispatcherQueue.TryEnqueue(SyncFavoriteUi);
+        AppServices.Current.WordbookChanged += OnWordbookChanged;
         Closed += (_, _) =>
         {
+            AppServices.Current.WordbookChanged -= OnWordbookChanged;
             _player.Pause();
             _player.Source = null;
             _player.Dispose();
         };
     }
 
-    public void ShowLookup(string text, int screenX, int screenY)
+    public void ShowLookup(string text, int screenX, int screenY, DictLookup? prefetched = null)
     {
         var seq = ++_lookupSeq;
         _speakText = text.Trim();
@@ -68,22 +99,42 @@ public sealed partial class WordCaptureWindow : Window
         _openY = screenY;
         ResetPin();
         HeadwordText.Text = text;
-        PhoneticText.Text = "";
-        PhoneticRow.Visibility = Visibility.Collapsed;
-        HeadActionsRow.Visibility = Visibility.Collapsed;
-        AltText.Visibility = Visibility.Collapsed;
+        ClearPhoneticUi();
+        MoreLink.Visibility = Visibility.Collapsed;
         SenseList.ItemsSource = null;
-        StatusText.Text = "查询中…";
+        StatusText.Text = prefetched is null ? "查询中…" : "";
         SyncFavoriteUi();
 
+        _pointerOverPanel = false;
         PositionNear(screenX, screenY);
-        try { AppWindow.Show(); } catch { /* ignore */ }
-        try { Activate(); } catch { /* OCR path often cannot steal focus */ }
+        ShowWithoutStealingFocus();
+        try { RootGrid.Focus(FocusState.Programmatic); } catch { /* ignore */ }
 
         _shownAtMs = Environment.TickCount64;
         RestartAutoHide();
 
-        _ = LookupAsync(text, seq);
+        if (prefetched is not null)
+            ApplyHit(prefetched, seq);
+        else
+            _ = LookupAsync(text, seq);
+    }
+
+    /// <summary>
+    /// Keep the user's selection highlight in the source app (有道同理：不抢焦点).
+    /// </summary>
+    private void ShowWithoutStealingFocus()
+    {
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            ShowWindow(hwnd, SwShowNoActivate);
+            SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0,
+                SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        }
+        catch
+        {
+            try { AppWindow.Show(); } catch { /* ignore */ }
+        }
     }
 
     /// <summary>
@@ -99,13 +150,32 @@ public sealed partial class WordCaptureWindow : Window
             && screenY >= pos.Y && screenY < pos.Y + size.Height)
             return;
 
-        // Ignore only the opening gesture near the release point — not every click for 450ms.
-        if (Environment.TickCount64 - _shownAtMs < 300
-            && Math.Abs(screenX - _openX) < 24
-            && Math.Abs(screenY - _openY) < 24)
+        // Ignore the opening gesture near the release point.
+        if (Environment.TickCount64 - _shownAtMs < 450
+            && Math.Abs(screenX - _openX) < 36
+            && Math.Abs(screenY - _openY) < 36)
             return;
 
         HideQuiet();
+    }
+
+    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            HideQuiet();
+            e.Handled = true;
+            return;
+        }
+
+        // Ctrl+C copies the definition (when the panel actually has focus).
+        if (e.Key == VirtualKey.C
+            && (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        {
+            CopyMeaning();
+            e.Handled = true;
+        }
     }
 
     private async Task LookupAsync(string text, int seq)
@@ -114,81 +184,121 @@ public sealed partial class WordCaptureWindow : Window
         {
             var hit = await AppServices.Current.Dict.LookupAsync(text);
             if (seq != _lookupSeq) return;
-            if (hit is null ||
-                (hit.Senses.Count == 0 &&
-                 string.IsNullOrWhiteSpace(hit.Phonetic) &&
-                 hit.Alternatives.Count == 0))
-            {
-                StatusText.Text = "未找到释义";
-                HeadActionsRow.Visibility = Visibility.Visible;
-                SyncFavoriteUi();
-                return;
-            }
-
-            if (!string.IsNullOrWhiteSpace(hit.Headword))
-            {
-                HeadwordText.Text = hit.Headword;
-                _speakText = hit.Headword;
-            }
-
-            _phonetic = hit.Phonetic?.Trim() ?? "";
-            if (!string.IsNullOrWhiteSpace(_phonetic))
-            {
-                PhoneticText.Text = _phonetic;
-                PhoneticRow.Visibility = Visibility.Visible;
-                HeadActionsRow.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                PhoneticRow.Visibility = Visibility.Collapsed;
-                HeadActionsRow.Visibility = Visibility.Visible;
-            }
-
-            _meaningJoined = string.Join("；", hit.Senses
-                .Select(s => string.IsNullOrWhiteSpace(s.Pos) ? s.Meaning : $"[{s.Pos}] {s.Meaning}")
-                .Where(s => !string.IsNullOrWhiteSpace(s)));
-
-            if (hit.Senses.Count > 0)
-            {
-                SenseList.ItemsSource = hit.Senses
-                    .Take(6)
-                    .Select(s => new DictSenseRow
-                    {
-                        Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : $"[{s.Pos}]",
-                        Meaning = s.Meaning,
-                        SpeakText = _speakText,
-                    })
-                    .ToList();
-            }
-            else if (hit.Alternatives.Count > 0)
-            {
-                SenseList.ItemsSource = hit.Alternatives
-                    .Take(4)
-                    .Select(a => new DictSenseRow { Pos = "", Meaning = a, SpeakText = _speakText })
-                    .ToList();
-            }
-
-            if (hit.Alternatives.Count > 0 && hit.Senses.Count > 0)
-            {
-                AltText.Text = "网络  " + string.Join(" / ", hit.Alternatives.Take(4));
-                AltText.Visibility = Visibility.Visible;
-            }
-
-            StatusText.Text = "";
-            SyncFavoriteUi();
-            DispatcherQueue.TryEnqueue(() => SnapHeight());
+            ApplyHit(hit, seq);
         }
         catch (Exception ex)
         {
             if (seq != _lookupSeq) return;
             StatusText.Text = "查询失败: " + ex.Message;
-            HeadActionsRow.Visibility = Visibility.Visible;
         }
+    }
+
+    private void ApplyHit(DictLookup? hit, int seq)
+    {
+        if (seq != _lookupSeq) return;
+        if (hit is null ||
+            (hit.Senses.Count == 0 &&
+             string.IsNullOrWhiteSpace(hit.Phonetic) &&
+             hit.Alternatives.Count == 0))
+        {
+            StatusText.Text = "未找到释义";
+            SyncFavoriteUi();
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(hit.Headword))
+        {
+            HeadwordText.Text = hit.Headword;
+            _speakText = hit.Headword;
+        }
+
+        _phonetic = hit.Phonetic?.Trim() ?? "";
+        ApplyPhoneticUi(hit);
+
+        _meaningJoined = string.Join("；", hit.Senses
+            .Select(s => string.IsNullOrWhiteSpace(s.Pos) ? s.Meaning : $"{s.Pos} {s.Meaning}")
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (hit.Alternatives.Count > 0)
+        {
+            var altJoined = string.Join(" / ", hit.Alternatives.Take(4));
+            if (_meaningJoined.Length > 0) _meaningJoined += "；网络 " + altJoined;
+            else _meaningJoined = altJoined;
+        }
+
+        var rows = new List<DictSenseRow>();
+        foreach (var s in hit.Senses.Take(6))
+        {
+            rows.Add(new DictSenseRow
+            {
+                Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : s.Pos.Trim(),
+                Meaning = s.Meaning,
+            });
+        }
+        if (hit.Alternatives.Count > 0)
+        {
+            rows.Add(new DictSenseRow
+            {
+                Pos = "网络",
+                Meaning = string.Join(" / ", hit.Alternatives.Take(5)),
+            });
+        }
+        else if (rows.Count == 0)
+        {
+            rows.Add(new DictSenseRow { Pos = "", Meaning = "暂无释义" });
+        }
+        SenseList.ItemsSource = rows;
+
+        MoreLink.Visibility = Visibility.Visible;
+        StatusText.Text = "";
+        SyncFavoriteUi();
+        SnapHeight();
+        DispatcherQueue.TryEnqueue(() => SnapHeight());
+    }
+
+    private void ClearPhoneticUi()
+    {
+        PhoneticPanel.Visibility = Visibility.Collapsed;
+        UkRow.Visibility = Visibility.Collapsed;
+        UsRow.Visibility = Visibility.Collapsed;
+        SinglePhoneRow.Visibility = Visibility.Collapsed;
+        UkPhoneText.Text = "";
+        UsPhoneText.Text = "";
+        PhoneticText.Text = "";
+    }
+
+    private void ApplyPhoneticUi(DictLookup hit)
+    {
+        ClearPhoneticUi();
+        var uk = hit.UkPhone?.Trim() ?? "";
+        var us = hit.UsPhone?.Trim() ?? "";
+        var any = false;
+        if (uk.Length > 0)
+        {
+            UkPhoneText.Text = $"/{uk}/";
+            UkRow.Visibility = Visibility.Visible;
+            any = true;
+        }
+        if (us.Length > 0)
+        {
+            UsPhoneText.Text = $"/{us}/";
+            UsRow.Visibility = Visibility.Visible;
+            any = true;
+        }
+        if (!any)
+        {
+            // Still show a speaker even when IPA is missing (有道也能直接读).
+            PhoneticText.Text = string.IsNullOrWhiteSpace(hit.Phonetic) ? "" : hit.Phonetic.Trim();
+            SinglePhoneRow.Visibility = Visibility.Visible;
+            any = true;
+        }
+        PhoneticPanel.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnPinClick(object sender, RoutedEventArgs e)
     {
-        _pinned = PinButton.IsChecked == true;
+        _pinned = !_pinned;
+        PinIcon.Glyph = _pinned ? GlyphPinFill : GlyphPin;
+        PinButton.Opacity = _pinned ? 1 : 0.75;
         if (_pinned) _autoHide.Stop();
         else RestartAutoHide();
     }
@@ -196,8 +306,92 @@ public sealed partial class WordCaptureWindow : Window
     private void ResetPin()
     {
         _pinned = false;
-        PinButton.IsChecked = false;
+        PinIcon.Glyph = GlyphPin;
+        PinButton.Opacity = 0.75;
     }
+
+    private void OnDragPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        // Buttons / links keep their clicks; chrome + headword start native caption drag.
+        if (IsOverChromeButton(e.OriginalSource)) return;
+        if (e.Pointer.PointerDeviceType is not (PointerDeviceType.Mouse or PointerDeviceType.Pen))
+            return;
+        if (!e.GetCurrentPoint((UIElement)sender).Properties.IsLeftButtonPressed) return;
+
+        _autoHide.Stop();
+        e.Handled = true;
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            ReleaseCapture();
+            // Blocks until the user releases — standard borderless-window drag.
+            _ = SendMessage(hwnd, WmNcLButtonDown, HtCaption, 0);
+        }
+        catch { /* ignore */ }
+        RestartAutoHide();
+    }
+
+    private static bool IsOverChromeButton(object? source)
+    {
+        for (var fe = source as DependencyObject; fe is not null; fe = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(fe))
+        {
+            if (fe is Button or HyperlinkButton) return true;
+            if (fe.GetType().Name is "ToggleButton") return true;
+        }
+        return false;
+    }
+
+    private void OnCopyClick(object sender, RoutedEventArgs e) => CopyMeaning();
+
+    private void CopyMeaning()
+    {
+        var body = _meaningJoined.Trim();
+        if (body.Length == 0) body = _speakText.Trim();
+        if (body.Length == 0) return;
+
+        var payload = string.IsNullOrWhiteSpace(_speakText)
+            ? body
+            : $"{_speakText}\n{body}";
+        try
+        {
+            var data = new DataPackage();
+            data.SetText(payload);
+            Clipboard.SetContent(data);
+            StatusText.Text = "已复制";
+            RestartAutoHide();
+            var seq = _lookupSeq;
+            _ = Task.Delay(1200).ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (seq == _lookupSeq && StatusText.Text == "已复制")
+                        StatusText.Text = "";
+                });
+            });
+        }
+        catch
+        {
+            StatusText.Text = "复制失败";
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint hWnd, int msg, int wParam, int lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    private const nint HwndTopMost = -1;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpShowWindow = 0x0040;
 
     private void OnFavoriteClick(object sender, RoutedEventArgs e)
     {
@@ -211,7 +405,7 @@ public sealed partial class WordCaptureWindow : Window
 
         try
         {
-            var on = FavoriteButton.IsChecked == true || FavoriteButtonAlt.IsChecked == true;
+            var on = FavoriteButton.IsChecked == true;
             if (on)
             {
                 AppServices.Current.Wordbook.Upsert(word, _meaningJoined, _phonetic);
@@ -222,6 +416,7 @@ public sealed partial class WordCaptureWindow : Window
                 AppServices.Current.Wordbook.RemoveByWord(word);
                 ApplyFavoriteGlyphs(false);
             }
+            AppServices.Current.NotifyWordbookChanged();
         }
         catch
         {
@@ -242,31 +437,41 @@ public sealed partial class WordCaptureWindow : Window
     {
         _syncingFavorite = true;
         FavoriteButton.IsChecked = on;
-        FavoriteButtonAlt.IsChecked = on;
         FavoriteIcon.Glyph = on ? GlyphStarFill : GlyphStar;
-        FavoriteIconAlt.Glyph = on ? GlyphStarFill : GlyphStar;
         _syncingFavorite = false;
     }
 
     private void OnSpeakHeadClick(object sender, RoutedEventArgs e)
-        => Speak(_speakText);
+        => Speak(_speakText, type: 2);
 
-    private void OnSpeakSenseClick(object sender, RoutedEventArgs e)
+    private void OnSpeakUkClick(object sender, RoutedEventArgs e)
+        => Speak(_speakText, type: 1);
+
+    private void OnSpeakUsClick(object sender, RoutedEventArgs e)
+        => Speak(_speakText, type: 2);
+
+    private async void OnMoreClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tag } && !string.IsNullOrWhiteSpace(tag))
-            Speak(tag);
-        else
-            Speak(_speakText);
+        var q = _speakText.Trim();
+        if (q.Length == 0) return;
+        RestartAutoHide();
+        var url = "https://www.youdao.com/result?word="
+                  + Uri.EscapeDataString(q)
+                  + "&lang=en";
+        try { await Launcher.LaunchUriAsync(new Uri(url)); }
+        catch { StatusText.Text = "无法打开有道词典网页"; }
     }
 
-    private void Speak(string text)
+    private void Speak(string text, int type)
     {
         text = text.Trim();
         if (text.Length == 0) return;
         try
         {
             RestartAutoHide();
-            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text));
+            _player.Pause();
+            _player.Source = null;
+            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text, type));
             _player.Play();
         }
         catch (Exception ex)
@@ -278,21 +483,34 @@ public sealed partial class WordCaptureWindow : Window
     private void RestartAutoHide()
     {
         _autoHide.Stop();
-        if (!_pinned) _autoHide.Start();
+        if (!_pinned && !_pointerOverPanel) _autoHide.Start();
+    }
+
+    private double RasterScale()
+    {
+        try
+        {
+            if (Content is FrameworkElement { XamlRoot: { } xr } && xr.RasterizationScale > 0)
+                return xr.RasterizationScale;
+        }
+        catch { /* ignore */ }
+        return 1.0;
     }
 
     private void PositionNear(int screenX, int screenY)
     {
-        const int w = 340;
-        const int h = 220;
-        var x = screenX + 12;
-        var y = screenY + 16;
+        var scale = RasterScale();
+        var w = (int)Math.Ceiling(320 * scale);
+        var h = (int)Math.Ceiling(200 * scale);
+        // Below-right of selection — don't cover the highlighted word.
+        var x = screenX + (int)Math.Round(20 * scale);
+        var y = screenY + (int)Math.Round(32 * scale);
         try
         {
             var area = DisplayArea.GetFromPoint(new PointInt32(screenX, screenY), DisplayAreaFallback.Nearest)
                 .WorkArea;
-            if (x + w > area.X + area.Width) x = screenX - w - 12;
-            if (y + h > area.Y + area.Height) y = screenY - h - 12;
+            if (x + w > area.X + area.Width) x = screenX - w - (int)Math.Round(12 * scale);
+            if (y + h > area.Y + area.Height) y = screenY - h - (int)Math.Round(12 * scale);
             x = Math.Max(area.X, x);
             y = Math.Max(area.Y, y);
         }
@@ -304,10 +522,14 @@ public sealed partial class WordCaptureWindow : Window
     private void SnapHeight()
     {
         if (Content is not FrameworkElement root) return;
-        root.Measure(new Windows.Foundation.Size(340, 800));
-        var h = (int)Math.Ceiling(Math.Clamp(root.DesiredSize.Height + 8, 120, 420));
+        var scale = RasterScale();
+        root.UpdateLayout();
+        root.Measure(new Windows.Foundation.Size(320, 900));
+        var dipH = Math.Clamp(root.DesiredSize.Height + 4, 96, 380);
+        var h = (int)Math.Ceiling(dipH * scale);
+        var w = (int)Math.Ceiling(320 * scale);
         var pos = AppWindow.Position;
-        AppWindow.MoveAndResize(new RectInt32(pos.X, pos.Y, 340, h));
+        AppWindow.MoveAndResize(new RectInt32(pos.X, pos.Y, w, h));
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => HideQuiet();

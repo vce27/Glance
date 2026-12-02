@@ -12,7 +12,10 @@ public sealed class DictSense
 public sealed class DictLookup
 {
     public string Headword { get; init; } = "";
+    /// <summary>Display line, e.g. "英 /…/  美 /…/".</summary>
     public string Phonetic { get; init; } = "";
+    public string UkPhone { get; init; } = "";
+    public string UsPhone { get; init; } = "";
     public IReadOnlyList<DictSense> Senses { get; init; } = [];
     public IReadOnlyList<string> Alternatives { get; init; } = [];
 }
@@ -98,11 +101,13 @@ public sealed class YoudaoDictClient
         {
             Headword = head,
             Phonetic = phonetic,
+            UkPhone = uk?.Trim() ?? "",
+            UsPhone = us?.Trim() ?? "",
             Senses = senses
-                .Select(s => new DictSense { Pos = s.Pos, Meaning = ShortenMeaning(s.Meaning, 2) })
-                .Take(6)
+                .Select(s => new DictSense { Pos = s.Pos, Meaning = ShortenMeaning(s.Meaning, 4) })
+                .Take(8)
                 .ToList(),
-            Alternatives = DedupPreserve(alts, text).Take(5).ToList(),
+            Alternatives = DedupPreserve(alts, text).Take(6).ToList(),
         };
     }
 
@@ -121,21 +126,13 @@ public sealed class YoudaoDictClient
 
     private static string FormatPhonetic(string? us, string? uk, string? phone)
     {
+        // Match 有道划词: always label 英/美 when either side exists (even if IPA identical).
         var parts = new List<string>();
-        if (!string.IsNullOrWhiteSpace(us) && !string.IsNullOrWhiteSpace(uk) &&
-            string.Equals(us, uk, StringComparison.Ordinal))
-        {
-            parts.Add($"/{us.Trim()}/");
-        }
-        else
-        {
-            if (!string.IsNullOrWhiteSpace(uk)) parts.Add($"英 /{uk.Trim()}/");
-            if (!string.IsNullOrWhiteSpace(us)) parts.Add($"美 /{us.Trim()}/");
-        }
-
+        if (!string.IsNullOrWhiteSpace(uk)) parts.Add($"英 /{uk.Trim()}/");
+        if (!string.IsNullOrWhiteSpace(us)) parts.Add($"美 /{us.Trim()}/");
         if (parts.Count == 0 && !string.IsNullOrWhiteSpace(phone))
-            parts.Add($"/ {phone.Trim()} /");
-        return string.Join("    ", parts);
+            parts.Add($"/{phone.Trim()}/");
+        return string.Join("  ", parts);
     }
 
     private static void CollectEcSenses(JsonElement word, List<DictSense> senses)
@@ -246,9 +243,17 @@ public sealed class YoudaoDictClient
         foreach (var item in list.EnumerateArray())
         {
             var key = Str(item, "key");
-            var same = item.TryGetProperty("@same", out var sameEl)
-                       && sameEl.ValueKind == JsonValueKind.String
-                       && string.Equals(sameEl.GetString(), "true", StringComparison.OrdinalIgnoreCase);
+            var same = false;
+            if (item.TryGetProperty("@same", out var sameEl))
+            {
+                same = sameEl.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.String => string.Equals(sameEl.GetString(), "true", StringComparison.OrdinalIgnoreCase),
+                    _ => false,
+                };
+            }
+            // Prefer the entry that matches the query (@same or equal key).
             if (!same &&
                 !string.IsNullOrEmpty(key) &&
                 !string.Equals(key, query, StringComparison.OrdinalIgnoreCase) &&

@@ -4,7 +4,6 @@ public enum TextTranslateEngine
 {
     Bing,
     Llm,
-    Offline,
 }
 
 public enum ProxyMode
@@ -12,6 +11,14 @@ public enum ProxyMode
     None,
     System,
     Custom,
+}
+
+/// <summary>有道同款：划词后出图标 / 直接弹释义 / 双击 Ctrl 再弹。</summary>
+public enum WordCaptureMode
+{
+    Icon = 0,
+    Auto = 1,
+    DoubleCtrl = 2,
 }
 
 public sealed class LlmConfig
@@ -42,8 +49,8 @@ public sealed class TranslatorSettings
     public bool ShowCompareOverlay { get; set; } = true;
     /// <summary>Select text in other apps to show a dictionary popup (划词取词).</summary>
     public bool WordCaptureEnabled { get; set; } = true;
-    /// <summary>Block Left/Right Windows key while Glance is running (default on).</summary>
-    public bool DisableWinKey { get; set; } = true;
+    /// <summary>How划词 results appear after a selection.</summary>
+    public WordCaptureMode WordCaptureMode { get; set; } = WordCaptureMode.Icon;
 }
 
 public sealed class TranslationPair
