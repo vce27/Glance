@@ -18,10 +18,11 @@ internal sealed class WordCaptureService : IDisposable
     private const int WmLButtonUp = 0x0202;
     private const int WmCopy = 0x0301;
     private const int WmQuit = 0x0012;
-    private const int WmAppCapture = 0x8001; // WM_APP+1 — run capture on the STA hook thread
+    private const int WmAppCapture = 0x8001; // WM_APP+1 — dispatch capture off the LL-hook thread
+    private const int WmAppSyncKbHook = 0x8002; // install/remove keyboard hook for DoubleCtrl
     private const int GaRoot = 2;
-    // 有道：轻微拖选即取词；纯单击仍忽略。
-    private const int MinDragPx = 6;
+    // Slightly above click-jitter so long-press without a real drag does not fire capture.
+    private const int MinDragPx = 12;
     private const int MinOcrDragPx = 20;
     // Match YoudaoDictClient limits so we don't popup then show「未找到释义」.
     private const int MaxChars = 40;
@@ -71,14 +72,13 @@ internal sealed class WordCaptureService : IDisposable
     private int _lastClickX, _lastClickY;
     private long _lastFireMs;
     private int _captureSeq;
+    private int _captureBusy;
     private long _lastCtrlUpMs;
     private string? _armedText;
     private int _armedX, _armedY;
     private long _armedAtMs;
 
     public event Action<string, int, int>? SelectionCaptured;
-
-    public void SetMode(WordCaptureMode mode) => _mode = mode;
 
     /// <summary>Any left-button down while capture is enabled (for dismissing the popup).</summary>
     public event Action<int, int>? PointerDown;
@@ -140,15 +140,40 @@ internal sealed class WordCaptureService : IDisposable
         _proc = HookCallback;
         _kbProc = KeyboardHookCallback;
         _hook = SetWindowsHookEx(WhMouseLl, _proc, GetModuleHandle(null), 0);
-        _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
+        // Keyboard hook only when needed — keeps Ctrl+C path clear in Icon/Auto modes.
+        if (_mode == WordCaptureMode.DoubleCtrl)
+            _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
         try
         {
             while (!_stop && GetMessage(out var msg, IntPtr.Zero, 0, 0))
             {
                 if (msg.message == WmQuit) break;
+                if (msg.message == WmAppSyncKbHook)
+                {
+                    SyncKeyboardHook();
+                    continue;
+                }
                 if (msg.message == WmAppCapture)
                 {
-                    TryCapture(unchecked((int)msg.wParam.ToInt64()), unchecked((int)msg.lParam.ToInt64()));
+                    // Never run capture (Sleep/clipboard) on the LL-hook thread —
+                    // that stalls every mouse event system-wide.
+                    var x = unchecked((int)msg.wParam.ToInt64());
+                    var y = unchecked((int)msg.lParam.ToInt64());
+                    var dragX0 = _dragX0;
+                    var dragY0 = _dragY0;
+                    if (Interlocked.CompareExchange(ref _captureBusy, 1, 0) != 0)
+                        continue;
+                    var worker = new Thread(() =>
+                    {
+                        try { TryCapture(x, y, dragX0, dragY0); }
+                        finally { Interlocked.Exchange(ref _captureBusy, 0); }
+                    })
+                    {
+                        IsBackground = true,
+                        Name = "glance-word-capture-work",
+                    };
+                    worker.SetApartmentState(ApartmentState.STA);
+                    worker.Start();
                     continue;
                 }
                 TranslateMessage(ref msg);
@@ -168,6 +193,29 @@ internal sealed class WordCaptureService : IDisposable
                 _hook = IntPtr.Zero;
             }
             _threadId = 0;
+        }
+    }
+
+    public void SetMode(WordCaptureMode mode)
+    {
+        _mode = mode;
+        uint tid;
+        lock (_gate) tid = _threadId;
+        if (tid != 0)
+            PostThreadMessage(unchecked((int)tid), WmAppSyncKbHook, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private void SyncKeyboardHook()
+    {
+        if (_mode == WordCaptureMode.DoubleCtrl)
+        {
+            if (_kbHook == IntPtr.Zero && _kbProc is not null)
+                _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
+        }
+        else if (_kbHook != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_kbHook);
+            _kbHook = IntPtr.Zero;
         }
     }
 
@@ -258,7 +306,7 @@ internal sealed class WordCaptureService : IDisposable
                 {
                     _dragX0 = _downX;
                     _dragY0 = _downY;
-                    // UIA COM requires STA — post back to this hook thread (not the MTA pool).
+                    // Post only — capture (Sleep/clipboard/UIA) runs on a worker STA, never here.
                     PostThreadMessage(
                         unchecked((int)_threadId), WmAppCapture, (IntPtr)info.pt.X, (IntPtr)info.pt.Y);
                 }
@@ -268,7 +316,7 @@ internal sealed class WordCaptureService : IDisposable
         return CallNextHookEx(_hook, code, wParam, lParam);
     }
 
-    private void TryCapture(int screenX, int screenY)
+    private void TryCapture(int screenX, int screenY, int dragX0, int dragY0)
     {
         var now = Environment.TickCount64;
         if (now - _lastFireMs < FireCooldownMs) return;
@@ -287,7 +335,7 @@ internal sealed class WordCaptureService : IDisposable
                     return;
             }
 
-            // 有道专利/实测链路：先读选区，再 Ctrl+C（并还原剪贴板），最后 OCR。
+            // Prefer UIA — never touch the clipboard when selection is readable.
             var allowCtrlC = CanUseCtrlC(fg, rootAtPoint);
             string? text = UiaSelectionReader.TryRead(screenX, screenY);
 
@@ -305,13 +353,13 @@ internal sealed class WordCaptureService : IDisposable
 
             // Terminals / non-selectable hosts: OCR the drag band.
             if (TryOcrRegionAsync is null) return;
-            var x0 = _dragX0;
-            var y0 = _dragY0;
-            var x1 = screenX;
-            var y1 = screenY;
-            if (Math.Abs(x1 - x0) < MinOcrDragPx && Math.Abs(y1 - y0) < MinOcrDragPx)
+            if (Math.Abs(screenX - dragX0) < MinOcrDragPx && Math.Abs(screenY - dragY0) < MinOcrDragPx)
                 return;
             var seq = Interlocked.Increment(ref _captureSeq);
+            var x0 = dragX0;
+            var y0 = dragY0;
+            var x1 = screenX;
+            var y1 = screenY;
             _ = Task.Run(async () =>
             {
                 try
@@ -417,37 +465,17 @@ internal sealed class WordCaptureService : IDisposable
     private static string? TryCopyViaWmCopy(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return null;
-        var previous = SnapshotClipboardText();
+        // Probe must never wipe the board first (see SelectionClipboard policy).
+        var previous = SelectionClipboard.SnapshotUnicodeText();
         string? stolen = null;
+        uint seqWhenStolen = 0;
         try
         {
-            // Keep this short — failing hosts should fall through to Ctrl+C quickly.
             for (var hop = 0; hop < 3 && hwnd != IntPtr.Zero; hop++)
             {
-                if (OpenClipboard(IntPtr.Zero))
-                {
-                    try { EmptyClipboard(); }
-                    finally { CloseClipboard(); }
-                }
-
                 SendMessage(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero);
-
-                for (var i = 0; i < 4; i++)
-                {
-                    Thread.Sleep(8);
-                    if (!OpenClipboard(IntPtr.Zero)) continue;
-                    try
-                    {
-                        var text = ReadUnicodeClipboardUnlocked();
-                        if (!string.IsNullOrEmpty(text) && text != previous)
-                        {
-                            stolen = text;
-                            return stolen;
-                        }
-                    }
-                    finally { CloseClipboard(); }
-                }
-
+                stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 4, sleepMs: 8, out seqWhenStolen);
+                if (stolen is not null) return stolen;
                 hwnd = GetParent(hwnd);
             }
 
@@ -455,19 +483,15 @@ internal sealed class WordCaptureService : IDisposable
         }
         finally
         {
-            RestoreClipboardText(previous);
+            if (SelectionClipboard.ShouldRestoreAfterSteal(stolen, seqWhenStolen))
+                SelectionClipboard.TryRestoreUnicodeText(previous);
         }
     }
 
     private static string? StealSelectionText()
     {
-        var previous = SnapshotClipboardText();
-
-        if (OpenClipboard(IntPtr.Zero))
-        {
-            try { EmptyClipboard(); }
-            finally { CloseClipboard(); }
-        }
+        var previous = SelectionClipboard.SnapshotUnicodeText();
+        // Never wipe the clipboard before Ctrl+C — if the host ignores copy, wiping leaves paste broken.
 
         keybd_event(0x11, 0, 0, UIntPtr.Zero);
         keybd_event(0x43, 0, 0, UIntPtr.Zero);
@@ -475,68 +499,18 @@ internal sealed class WordCaptureService : IDisposable
         keybd_event(0x11, 0, 2, UIntPtr.Zero);
 
         string? stolen = null;
+        uint seqWhenStolen = 0;
         try
         {
-            for (var i = 0; i < 20; i++)
-            {
-                Thread.Sleep(8);
-                if (!OpenClipboard(IntPtr.Zero)) continue;
-                try
-                {
-                    stolen = ReadUnicodeClipboardUnlocked();
-                    if (!string.IsNullOrEmpty(stolen) && stolen != previous)
-                        break;
-                    stolen = null;
-                }
-                finally { CloseClipboard(); }
-            }
+            stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 12, sleepMs: 8, out seqWhenStolen);
             return stolen;
         }
         finally
         {
-            RestoreClipboardText(previous);
+            // Skip restore if the user copied something else while we were probing.
+            if (SelectionClipboard.ShouldRestoreAfterSteal(stolen, seqWhenStolen))
+                SelectionClipboard.TryRestoreUnicodeText(previous);
         }
-    }
-
-    private static string? SnapshotClipboardText()
-    {
-        if (!OpenClipboard(IntPtr.Zero)) return null;
-        try { return ReadUnicodeClipboardUnlocked(); }
-        finally { CloseClipboard(); }
-    }
-
-    private static void RestoreClipboardText(string? previous)
-    {
-        if (previous is null) return;
-        if (!OpenClipboard(IntPtr.Zero)) return;
-        try
-        {
-            EmptyClipboard();
-            var bytes = Encoding.Unicode.GetBytes(previous + "\0");
-            var h = GlobalAlloc(0x0002 /*GMEM_MOVEABLE*/, (UIntPtr)bytes.Length);
-            if (h == IntPtr.Zero) return;
-            var p = GlobalLock(h);
-            if (p == IntPtr.Zero)
-            {
-                GlobalFree(h);
-                return;
-            }
-            Marshal.Copy(bytes, 0, p, bytes.Length);
-            GlobalUnlock(h);
-            if (SetClipboardData(13, h) == IntPtr.Zero)
-                GlobalFree(h);
-        }
-        finally { CloseClipboard(); }
-    }
-
-    private static string? ReadUnicodeClipboardUnlocked()
-    {
-        var h = GetClipboardData(13);
-        if (h == IntPtr.Zero) return null;
-        var p = GlobalLock(h);
-        if (p == IntPtr.Zero) return null;
-        try { return Marshal.PtrToStringUni(p); }
-        finally { GlobalUnlock(h); }
     }
 
     private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
@@ -628,31 +602,4 @@ internal sealed class WordCaptureService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool CloseClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool EmptyClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr GetClipboardData(uint uFormat);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GlobalFree(IntPtr hMem);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GlobalLock(IntPtr hMem);
-
-    [DllImport("kernel32.dll")]
-    private static extern bool GlobalUnlock(IntPtr hMem);
 }
