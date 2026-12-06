@@ -159,6 +159,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build.outputs.version }}
+          # Pin to the workflow commit. Defaulting to repo default branch reused a stale
+          # v0.0.27 tag (Sep 2026 / 0.0.4-era SHA), so Velopack's first-page GitHub
+          # release scan never saw the build and in-app update stayed on 0.0.26.
+          target_commitish: ${{ github.sha }}
           name: Glance v${{ needs.build.outputs.version }}
           body_path: release-body.md
           files: |
