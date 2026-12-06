@@ -4,35 +4,18 @@ using System.Windows.Forms;
 
 namespace Glance.Capture;
 
-public sealed class MonitorInfo
-{
-    public int X { get; init; }
-    public int Y { get; init; }
-    public int Width { get; init; }
-    public int Height { get; init; }
-}
-
 public sealed class MonitorSnapshot
 {
-    public required MonitorInfo Monitor { get; init; }
+    public required Rectangle Bounds { get; init; }
     public required Bitmap Bitmap { get; init; }
 }
 
 public static class MonitorCapture
 {
-    public static MonitorInfo FindCursorMonitor()
-    {
-        var b = Screen.FromPoint(Cursor.Position).Bounds;
-        return new MonitorInfo
-        {
-            X = b.X,
-            Y = b.Y,
-            Width = b.Width,
-            Height = b.Height,
-        };
-    }
+    public static Rectangle FindCursorMonitor()
+        => Screen.FromPoint(Cursor.Position).Bounds;
 
-    public static MonitorSnapshot CaptureMonitor(MonitorInfo monitor)
+    public static MonitorSnapshot CaptureMonitor(Rectangle monitor)
     {
         var bmp = new Bitmap(monitor.Width, monitor.Height, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
@@ -42,7 +25,7 @@ public static class MonitorCapture
 
         return new MonitorSnapshot
         {
-            Monitor = monitor,
+            Bounds = monitor,
             Bitmap = bmp,
         };
     }

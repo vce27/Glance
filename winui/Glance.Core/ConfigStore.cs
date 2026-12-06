@@ -19,25 +19,15 @@ public sealed class ConfigStore
     private readonly string _settingsFile;
     private readonly object _gate = new();
 
-    public ConfigStore(string? baseDir = null)
+    public ConfigStore()
     {
-        _baseDir = baseDir ?? Path.Combine(
+        _baseDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "com.harukaon.glance");
         _settingsFile = Path.Combine(_baseDir, "settings.json");
     }
 
     public string BaseDir => _baseDir;
-
-    public void Ensure()
-    {
-        Directory.CreateDirectory(_baseDir);
-        lock (_gate)
-        {
-            if (!File.Exists(_settingsFile))
-                File.WriteAllText(_settingsFile, JsonSerializer.Serialize(new TranslatorSettings(), JsonOptions));
-        }
-    }
 
     public TranslatorSettings LoadSettings()
     {
@@ -70,8 +60,7 @@ public sealed class ConfigStore
         var json = File.ReadAllText(_settingsFile);
         try
         {
-            var settings = JsonSerializer.Deserialize<TranslatorSettings>(json, JsonOptions) ?? new TranslatorSettings();
-            return StripRemovedSettings(settings, json);
+            return JsonSerializer.Deserialize<TranslatorSettings>(json, JsonOptions) ?? new TranslatorSettings();
         }
         catch (JsonException)
         {
@@ -88,20 +77,5 @@ public sealed class ConfigStore
     {
         Directory.CreateDirectory(_baseDir);
         File.WriteAllText(_settingsFile, JsonSerializer.Serialize(settings, JsonOptions));
-    }
-
-    /// <summary>Drop obsolete keys from older installs without failing deserialize.</summary>
-    private static TranslatorSettings StripRemovedSettings(TranslatorSettings settings, string rawJson)
-    {
-        // "offline" engine / disableWinKey may still be in file; engine already coerced by enum or catch.
-        try
-        {
-            var node = JsonNode.Parse(rawJson) as JsonObject;
-            var engine = node?["textTranslateEngine"]?.ToString();
-            if (string.Equals(engine, "offline", StringComparison.OrdinalIgnoreCase))
-                settings.TextTranslateEngine = TextTranslateEngine.Bing;
-        }
-        catch { /* ignore */ }
-        return settings;
     }
 }

@@ -45,7 +45,7 @@ public sealed class YoudaoDictClient
         if (!WordLike.IsMatch(text.Replace(" ", ""))) return null;
 
         // jsonapi_s mangles CJK queries; classic jsonapi returns ce / newhh for Chinese.
-        var isCjk = text.Any(IsCjk);
+        var isCjk = text.Any(TextScript.IsCjk);
         var url = isCjk
             ? "https://dict.youdao.com/jsonapi?q=" + Uri.EscapeDataString(text)
             : "https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4&q=" + Uri.EscapeDataString(text);
@@ -110,11 +110,6 @@ public sealed class YoudaoDictClient
             Alternatives = DedupPreserve(alts, text).Take(6).ToList(),
         };
     }
-
-    private static bool IsCjk(char c)
-        => c is >= '\u4E00' and <= '\u9FFF'
-            or >= '\u3400' and <= '\u4DBF'
-            or >= '\uF900' and <= '\uFAFF';
 
     private static string ShortenMeaning(string meaning, int maxParts)
     {

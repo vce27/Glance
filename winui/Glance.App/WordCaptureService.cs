@@ -406,12 +406,7 @@ internal sealed class WordCaptureService : IDisposable
     }
 
     private static string Normalize(string text)
-    {
-        text = text.Trim().Replace("\r\n", " ").Replace('\n', ' ').Replace('\t', ' ');
-        while (text.Contains("  ", StringComparison.Ordinal))
-            text = text.Replace("  ", " ", StringComparison.Ordinal);
-        return text;
-    }
+        => Regex.Replace(text.Trim(), @"\s+", " ");
 
     private static bool LooksChinese(string text) => TextScript.LooksChinese(text);
 

@@ -19,7 +19,6 @@ internal sealed class WordCaptureIconHost : IDisposable
     private const string ClassName = "Glance.WordCaptureIcon.v7";
 
     private static readonly object ClassGate = new();
-    private static readonly Dictionary<nint, WordCaptureIconHost> Hosts = new();
     private static readonly WndProcThunk ClassThunk = ClassWndProc;
     private static bool _classRegistered;
 
@@ -56,7 +55,7 @@ internal sealed class WordCaptureIconHost : IDisposable
         if (_hwnd == nint.Zero)
             throw new InvalidOperationException("CreateWindowEx failed for word-capture icon");
 
-        Hosts[_hwnd] = this;
+        // Subclass immediately — class proc is only DefWindowProc during CreateWindowEx.
         SetWindowLongPtr(_hwnd, GwlpWndProc, Marshal.GetFunctionPointerForDelegate(_wndThunk));
 
         _fadeTimer = dispatcherQueue.CreateTimer();
@@ -148,7 +147,6 @@ internal sealed class WordCaptureIconHost : IDisposable
         _master = null;
         if (_hwnd != nint.Zero)
         {
-            Hosts.Remove(_hwnd);
             DestroyWindow(_hwnd);
             _hwnd = nint.Zero;
         }
@@ -222,9 +220,7 @@ internal sealed class WordCaptureIconHost : IDisposable
     }
 
     private static nint ClassWndProc(nint hWnd, uint msg, nint wParam, nint lParam)
-        => Hosts.TryGetValue(hWnd, out var host)
-            ? host.InstanceWndProc(hWnd, msg, wParam, lParam)
-            : DefWindowProc(hWnd, msg, wParam, lParam);
+        => DefWindowProc(hWnd, msg, wParam, lParam);
 
     private bool PaintLayered(byte alpha)
     {

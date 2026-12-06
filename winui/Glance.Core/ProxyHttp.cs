@@ -34,12 +34,8 @@ public static class ProxyResolver
         return handler;
     }
 
-    public static string? Resolve(TranslatorSettings settings) => settings.ProxyMode switch
-    {
-        ProxyMode.None => null,
-        ProxyMode.Custom => Normalize(settings.CustomProxy),
-        _ => "", // sentinel: system proxy (handler uses OS defaults)
-    };
+    public static string CacheKey(TranslatorSettings settings, bool allowAutoRedirect = true)
+        => $"{settings.ProxyMode}|{settings.CustomProxy}|{(allowAutoRedirect ? "1" : "0")}";
 
     public static string? Normalize(string? raw)
     {
@@ -53,14 +49,14 @@ public static class ProxyResolver
 public sealed class ProxiedHttp
 {
     private HttpClient? _http;
-    private string _key = "\0";
+    private string _key = "";
 
     public HttpClient Get(
         TranslatorSettings settings,
         bool allowAutoRedirect = true,
         Action<HttpClient>? configure = null)
     {
-        var key = (ProxyResolver.Resolve(settings) ?? "\0") + (allowAutoRedirect ? "|1" : "|0");
+        var key = ProxyResolver.CacheKey(settings, allowAutoRedirect);
         if (_http is not null && _key == key)
             return _http;
 

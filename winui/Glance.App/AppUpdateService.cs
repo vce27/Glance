@@ -33,8 +33,6 @@ public sealed class AppUpdateService
 
     public UpdateCheckOutcome? LastCheck { get; private set; }
 
-    public bool HasPendingUpdate => _pending is not null;
-
     public bool IsDownloading
     {
         get { lock (_gate) return _downloading; }

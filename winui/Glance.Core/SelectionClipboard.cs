@@ -11,8 +11,6 @@ namespace Glance.Core;
 /// </summary>
 public static class SelectionClipboard
 {
-    public static bool MayEmptyClipboardBeforeProbe => false;
-
     public static bool ShouldRestoreAfterSteal(string? stolen, uint sequenceWhenStolen)
     {
         if (stolen is null) return false;

@@ -38,12 +38,6 @@ public class WordCaptureSafetyTests
     }
 
     [Fact]
-    public void Policy_forbids_emptying_clipboard_before_probe()
-    {
-        Assert.False(SelectionClipboard.MayEmptyClipboardBeforeProbe);
-    }
-
-    [Fact]
     public void HookCallback_must_not_sleep_or_touch_clipboard()
     {
         var body = MethodBody(ServiceSource(), "IntPtr HookCallback");

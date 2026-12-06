@@ -1,8 +1,6 @@
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
-using Windows.UI;
 
 namespace Glance.App;
 
@@ -23,10 +21,10 @@ public sealed partial class MainWindow : Window
         SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
 
         RootFrame.Navigate(typeof(MainPage));
-        ApplyCaptionButtonColors(ElementTheme.Light);
+        ToolWindow.ApplyCaptionColors(this, ElementTheme.Light);
         if (Content is FrameworkElement root)
         {
-            root.ActualThemeChanged += (_, _) => ApplyCaptionButtonColors(root.ActualTheme);
+            root.ActualThemeChanged += (_, _) => ToolWindow.ApplyCaptionColors(this, root.ActualTheme);
             root.Loaded += (_, _) => SnapToContent(forceCompactWidth: true);
         }
 
@@ -51,33 +49,8 @@ public sealed partial class MainWindow : Window
             root.RequestedTheme = elementTheme;
         if (RootFrame.Content is FrameworkElement page)
             page.RequestedTheme = elementTheme;
-        ApplyCaptionButtonColors(elementTheme);
+        ToolWindow.ApplyCaptionColors(this, elementTheme);
         AppServices.Current.ApplyToolWindowThemes(theme);
-    }
-
-    /// <summary>
-    /// WinUI leaves inactive caption glyphs nearly white on light Mica when
-    /// ExtendsContentIntoTitleBar is on — force readable active/inactive colors.
-    /// </summary>
-    private void ApplyCaptionButtonColors(ElementTheme theme)
-    {
-        var titleBar = AppWindow.TitleBar;
-        var dark = theme == ElementTheme.Dark
-            || (theme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Dark);
-
-        Color fg = dark ? Color.FromArgb(255, 202, 202, 202) : Color.FromArgb(255, 50, 50, 50);
-        Color fgInactive = dark ? Color.FromArgb(255, 140, 140, 140) : Color.FromArgb(255, 96, 96, 96);
-        Color hoverBg = dark ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(30, 0, 0, 0);
-        Color pressBg = dark ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(45, 0, 0, 0);
-
-        titleBar.ButtonForegroundColor = fg;
-        titleBar.ButtonInactiveForegroundColor = fgInactive;
-        titleBar.ButtonHoverForegroundColor = fg;
-        titleBar.ButtonPressedForegroundColor = fg;
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonHoverBackgroundColor = hoverBg;
-        titleBar.ButtonPressedBackgroundColor = pressBg;
     }
 
     /// <summary>

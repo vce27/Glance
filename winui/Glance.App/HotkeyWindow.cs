@@ -13,19 +13,17 @@ internal sealed class HotkeyWindow : IDisposable
     private const int WmHotkey = 0x0312;
     private const int WmAppWork = 0x8000 + 32;
     private const int WmQuitPump = 0x8000 + 34;
-    private const int ErrorClassAlreadyExists = 1410;
 
     private IntPtr _hwnd;
     private Thread? _thread;
     private readonly ManualResetEventSlim _ready = new(false);
-    private WndProc? _proc;
+    private HiddenMessageHwnd.WndProc? _proc;
     private readonly HashSet<int> _ids = [];
     private readonly object _gate = new();
     private readonly ConcurrentQueue<Action> _work = new();
     private Exception? _startError;
 
     public Action<int>? OnHotkey { get; set; }
-    public int LastError { get; private set; }
 
     public void EnsureCreated()
     {
@@ -61,18 +59,15 @@ internal sealed class HotkeyWindow : IDisposable
     {
         EnsureCreated();
         var ok = false;
-        var err = 0;
         InvokeOnHotkeyThread(() =>
         {
             UnregisterHotKey(_hwnd, id);
             ok = RegisterHotKey(_hwnd, id, spec.Modifiers, spec.VirtualKey);
             if (!ok && (spec.Modifiers & HotkeySpec.ModNoRepeat) != 0)
                 ok = RegisterHotKey(_hwnd, id, spec.Modifiers & ~HotkeySpec.ModNoRepeat, spec.VirtualKey);
-            err = ok ? 0 : Marshal.GetLastWin32Error();
             if (ok) _ids.Add(id);
             else _ids.Remove(id);
         });
-        LastError = err;
         return ok;
     }
 
@@ -126,26 +121,7 @@ internal sealed class HotkeyWindow : IDisposable
         try
         {
             _proc = WndProcImpl;
-            var wc = new WNDCLASS
-            {
-                lpszClassName = "GlanceHotkeyHidden",
-                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc),
-                hInstance = GetModuleHandle(null),
-            };
-            var atom = RegisterClass(ref wc);
-            if (atom == 0)
-            {
-                var err = Marshal.GetLastWin32Error();
-                if (err != ErrorClassAlreadyExists)
-                    throw new InvalidOperationException("RegisterClass failed: " + err);
-            }
-
-            _hwnd = CreateWindowEx(
-                0, "GlanceHotkeyHidden", "", 0,
-                0, 0, 0, 0,
-                new IntPtr(-3), IntPtr.Zero, wc.hInstance, IntPtr.Zero);
-            if (_hwnd == IntPtr.Zero)
-                throw new InvalidOperationException("CreateWindowEx failed: " + Marshal.GetLastWin32Error());
+            _hwnd = HiddenMessageHwnd.Create("GlanceHotkeyHidden", _proc);
         }
         catch (Exception ex)
         {
@@ -191,23 +167,6 @@ internal sealed class HotkeyWindow : IDisposable
         return DefWindowProc(hWnd, msg, wParam, lParam);
     }
 
-    private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WNDCLASS
-    {
-        public uint style;
-        public IntPtr lpfnWndProc;
-        public int cbClsExtra;
-        public int cbWndExtra;
-        public IntPtr hInstance;
-        public IntPtr hIcon;
-        public IntPtr hCursor;
-        public IntPtr hbrBackground;
-        public string lpszMenuName;
-        public string lpszClassName;
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct MSG
     {
@@ -219,15 +178,6 @@ internal sealed class HotkeyWindow : IDisposable
         public int ptX;
         public int ptY;
     }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern ushort RegisterClass(ref WNDCLASS lpWndClass);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CreateWindowEx(
-        int dwExStyle, string lpClassName, string lpWindowName, int dwStyle,
-        int x, int y, int nWidth, int nHeight,
-        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -255,7 +205,4 @@ internal sealed class HotkeyWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr DispatchMessage(ref MSG lpMsg);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandle(string? lpModuleName);
 }

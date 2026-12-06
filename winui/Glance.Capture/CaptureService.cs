@@ -31,7 +31,7 @@ public sealed class CaptureService
         _store = store;
     }
 
-    public bool IsBusy => Interlocked.CompareExchange(ref _busy, 0, 0) != 0;
+    public bool IsBusy => Volatile.Read(ref _busy) != 0;
 
     /// <summary>Raised when the overlay toggles compare mode so the main settings UI can stay in sync.</summary>
     public event Action<bool>? ComparePreferenceChanged;
@@ -138,10 +138,9 @@ public sealed class CaptureService
                         () => overlay.IsDisposed || !overlay.IsShowingResult || overlay.Result is not null,
                         ct);
 
-                    // Toolbar send-to-main: prefer explicit kind, then OcrTextForMain (form may already be disposed).
-                    var sendToMain = overlay.Result?.Kind == CaptureOverlayResultKind.SendToMain
-                        || overlay.OcrTextForMain is not null;
-                    if (sendToMain)
+                    // Toolbar copy: Kind=SendToMain (legacy name). Prefer explicit kind only —
+                    // do not infer from OcrTextForMain leftovers after Esc/dispose.
+                    if (overlay.Result?.Kind == CaptureOverlayResultKind.SendToMain)
                     {
                         var text = overlay.OcrTextForMain;
                         if (string.IsNullOrWhiteSpace(text) && lastTranslation is not null)
@@ -154,7 +153,10 @@ public sealed class CaptureService
                         {
                             CopiedText = text ?? "",
                             Translation = lastTranslation,
+                            // Fill main pane when useful; AppServices only restores the HWND
+                            // if it was already shown (tray stays in tray).
                             ApplyToMain = true,
+                            ClipboardOnly = false,
                             Cancelled = false,
                         });
                         return;

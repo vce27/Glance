@@ -27,25 +27,28 @@ public sealed class CaptureOverlayResult
 public sealed class CaptureOverlayForm : Form
 {
     private const int HandleRadius = 3;
-    private const int CardPadX = 10;
-    private const int CardPadY = 6;
-    private const int CardGap = 8;
+    private const int CardPadX = 16;
+    private const int CardPadY = 12;
+    private const int CardGap = 10;
     private const int MinSelection = 8;
     private const int ToggleW = 36;
     private const int ToggleH = 20;
     private const int ToggleGap = 6;
     private const int ToolbarGap = 10;
     private const int CopyBtnSize = 26;
-    private const int CardRadius = 6;
+    private const int CardRadius = 10;
+    private const float ResultFontSize = 15.5f;
     private const string CompareLabel = "对比";
     private readonly Font _toggleLabelFont = new("Microsoft YaHei UI", 9f, FontStyle.Regular);
 
     private readonly Bitmap _screen;
     private readonly Bitmap _dimmed;
     private readonly Font _uiFont = new("Segoe UI", 11f, FontStyle.Regular);
-    private readonly Font _uiFontItalic = new("Segoe UI", 11f, FontStyle.Italic);
+    private readonly Font _resultFont = new("Microsoft YaHei UI", ResultFontSize, FontStyle.Regular);
     private readonly SolidBrush _whiteBrush = new(Color.White);
-    private readonly SolidBrush _targetBrush = new(Color.FromArgb(90, 100, 120));
+    private readonly SolidBrush _cardFill = new(Color.FromArgb(255, 250, 250, 250));
+    private readonly SolidBrush _cardShadow = new(Color.FromArgb(56, 0, 0, 0));
+    private readonly SolidBrush _resultText = new(Color.FromArgb(255, 28, 28, 30));
     private readonly SolidBrush _statusBg = new(Color.FromArgb(200, 32, 32, 32));
     private readonly SolidBrush _handleFill = new(Color.FromArgb(0, 120, 212));
     private readonly SolidBrush _toggleOnBg = new(Color.FromArgb(0x52, 0xC4, 0x1A));
@@ -53,17 +56,11 @@ public sealed class CaptureOverlayForm : Form
     private readonly SolidBrush _toggleThumb = new(Color.White);
     private readonly Pen _accentPen = new(Color.FromArgb(0, 120, 212), 2);
     private readonly Pen _handleOutline = new(Color.White, 1.5f);
-    private readonly Pen _cardBorder = new(Color.FromArgb(220, 220, 220));
+    private readonly Pen _cardBorder = new(Color.FromArgb(210, 210, 214));
     private readonly StringFormat _centerFormat = new()
     {
         Alignment = StringAlignment.Center,
         LineAlignment = StringAlignment.Center,
-    };
-    private readonly StringFormat _cardFormat = new()
-    {
-        Alignment = StringAlignment.Near,
-        LineAlignment = StringAlignment.Center,
-        Trimming = StringTrimming.EllipsisWord,
     };
 
     private Point? _start;
@@ -130,7 +127,7 @@ public sealed class CaptureOverlayForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        Bounds = new Rectangle(snapshot.Monitor.X, snapshot.Monitor.Y, snapshot.Monitor.Width, snapshot.Monitor.Height);
+        Bounds = snapshot.Bounds;
         DoubleBuffered = true;
         Cursor = Cursors.Cross;
         KeyPreview = true;
@@ -270,12 +267,16 @@ public sealed class CaptureOverlayForm : Form
             _translationCard = LayoutTranslationCard();
             if (!_translationCard.IsEmpty)
             {
+                var shadowRect = _translationCard;
+                shadowRect.Offset(0, 3);
+                using (var shadowPath = RoundedRect(shadowRect, CardRadius))
+                    g.FillPath(_cardShadow, shadowPath);
                 using (var path = RoundedRect(_translationCard, CardRadius))
                 {
-                    g.FillPath(_whiteBrush, path);
+                    g.FillPath(_cardFill, path);
                     g.DrawPath(_cardBorder, path);
                 }
-                DrawTranslationContent(g, _translationCard);
+                DrawLaidOutTranslation(g, _translationCard);
             }
         }
         else
@@ -293,24 +294,16 @@ public sealed class CaptureOverlayForm : Form
     {
         // Cover original — selection itself is the translated view.
         using (var path = RoundedRect(_selection, Math.Min(CardRadius, Math.Min(_selection.Width, _selection.Height) / 4)))
-            g.FillPath(_whiteBrush, path);
-        DrawLaidOutTranslation(g, _selection, fillBackground: false);
-    }
-
-    private void DrawTranslationContent(Graphics g, Rectangle bounds)
-    {
-        DrawLaidOutTranslation(g, bounds, fillBackground: false);
+            g.FillPath(_cardFill, path);
+        DrawLaidOutTranslation(g, _selection);
     }
 
     /// <summary>
-    /// Prefer Youdao's layout image for diagrams; thin / text-only selections use centered plain text.
+    /// Prefer Youdao's layout image for diagrams; thin / text-only selections use plain text.
     /// </summary>
-    private void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillBackground)
+    private void DrawLaidOutTranslation(Graphics g, Rectangle dest)
     {
-        if (fillBackground)
-            g.FillRectangle(_whiteBrush, dest);
-
-        var thin = dest.Height <= 40;
+        var thin = dest.Height <= 48;
         var canStretchImage = _resultImage is not null
             && !thin
             && _resultImage.Height > 0
@@ -333,22 +326,42 @@ public sealed class CaptureOverlayForm : Form
             return;
 
         if (!string.IsNullOrWhiteSpace(_targetText))
+            DrawPlainTranslation(g, dest, thin);
+    }
+
+    private void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin)
+    {
+        var textRect = Rectangle.Inflate(dest, -CardPadX, -Math.Max(4, CardPadY - 2));
+        if (textRect.Width <= 0 || textRect.Height <= 0) textRect = dest;
+
+        var fontSize = thin
+            ? Math.Clamp(dest.Height * 0.48f, 12f, 18f)
+            : ResultFontSize;
+        using var font = fontSize == ResultFontSize
+            ? null
+            : new Font(_resultFont.FontFamily, fontSize, FontStyle.Regular);
+        var drawFont = font ?? _resultFont;
+
+        var lines = _targetText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var lineHeight = drawFont.GetHeight(g) * 1.28f;
+        var blockHeight = lineHeight * Math.Max(1, lines.Length);
+        var y = textRect.Y + Math.Max(0, (textRect.Height - blockHeight) / 2f);
+
+        using var format = new StringFormat
         {
-            var textRect = Rectangle.Inflate(dest, -CardPadX, -Math.Max(2, CardPadY - 2));
-            if (textRect.Width <= 0 || textRect.Height <= 0) textRect = dest;
-            var fontSize = thin
-                ? Math.Clamp(dest.Height * 0.52f, 9f, 13f)
-                : _uiFont.Size;
-            using var font = new Font(_uiFont.FontFamily, fontSize, FontStyle.Regular);
-            using var brush = new SolidBrush(Color.FromArgb(32, 32, 32));
-            using var format = new StringFormat
-            {
-                Alignment = StringAlignment.Near,
-                LineAlignment = StringAlignment.Center,
-                Trimming = StringTrimming.EllipsisWord,
-                FormatFlags = StringFormatFlags.LineLimit,
-            };
-            g.DrawString(_targetText, font, brush, textRect, format);
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Near,
+            Trimming = StringTrimming.EllipsisWord,
+            FormatFlags = StringFormatFlags.LineLimit | StringFormatFlags.NoClip,
+        };
+
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        foreach (var line in lines)
+        {
+            if (y > textRect.Bottom - 4) break;
+            var row = new RectangleF(textRect.X, y, textRect.Width, lineHeight);
+            g.DrawString(line.Length == 0 ? " " : line, drawFont, _resultText, row, format);
+            y += lineHeight;
         }
     }
 
@@ -360,7 +373,6 @@ public sealed class CaptureOverlayForm : Form
         var srcW = Math.Max(1, _selection.Width);
         var srcH = Math.Max(1, _selection.Height);
 
-        using var textBrush = new SolidBrush(Color.FromArgb(32, 32, 32));
         using var format = new StringFormat
         {
             Alignment = StringAlignment.Near,
@@ -374,20 +386,20 @@ public sealed class CaptureOverlayForm : Form
             var b = pair.Bounds!;
             var rx = dest.X + (int)Math.Round(b.X * dest.Width / srcW);
             var ry = dest.Y + (int)Math.Round(b.Y * dest.Height / srcH);
-            var rw = Math.Max(8, (int)Math.Round(b.Width * dest.Width / srcW));
-            var rh = Math.Max(8, (int)Math.Round(b.Height * dest.Height / srcH));
+            var rw = Math.Max(10, (int)Math.Round(b.Width * dest.Width / srcW));
+            var rh = Math.Max(12, (int)Math.Round(b.Height * dest.Height / srcH));
             var box = Rectangle.Intersect(dest, new Rectangle(rx, ry, rw, rh));
             if (box.Width <= 0 || box.Height <= 0) continue;
 
-            using (var path = RoundedRect(box, Math.Min(4, Math.Min(box.Width, box.Height) / 3)))
-                g.FillPath(_whiteBrush, path);
-            var pad = Math.Max(2, Math.Min(6, Math.Min(box.Width, box.Height) / 6));
+            using (var path = RoundedRect(box, Math.Min(6, Math.Min(box.Width, box.Height) / 3)))
+                g.FillPath(_cardFill, path);
+            var pad = Math.Max(3, Math.Min(8, Math.Min(box.Width, box.Height) / 5));
             var textRect = Rectangle.Inflate(box, -pad, -pad);
             if (textRect.Width <= 0 || textRect.Height <= 0) textRect = box;
 
-            var fontSize = Math.Clamp(textRect.Height * 0.55f, 8f, 14f);
-            using var font = new Font(_uiFont.FontFamily, fontSize, FontStyle.Regular);
-            g.DrawString(pair.Target, font, textBrush, textRect, format);
+            var fontSize = Math.Clamp(textRect.Height * 0.58f, 11f, 18f);
+            using var font = new Font(_resultFont.FontFamily, fontSize, FontStyle.Regular);
+            g.DrawString(pair.Target, font, _resultText, textRect, format);
         }
 
         return true;
@@ -399,26 +411,27 @@ public sealed class CaptureOverlayForm : Form
         if (_resultImage is not null && !_selection.IsEmpty && _resultImage.Width > 0)
         {
             var h = (int)Math.Round(_selection.Width * (double)_resultImage.Height / _resultImage.Width);
-            return Math.Clamp(h, 28, Math.Max(28, Height - 8));
+            return Math.Clamp(h, 44, Math.Max(44, Height - 8));
         }
 
         if (_pairs.Any(p => p.Bounds is not null) && !_selection.IsEmpty)
-            return Math.Max(28, _selection.Height);
+            return Math.Max(44, _selection.Height);
 
         if (!string.IsNullOrWhiteSpace(_targetText))
         {
-            var width = Math.Max(40, (_selection.IsEmpty ? 200 : _selection.Width) - CardPadX * 2);
+            var width = Math.Max(48, (_selection.IsEmpty ? 240 : _selection.Width) - CardPadX * 2);
             var size = TextRenderer.MeasureText(
                 _targetText,
-                _uiFontItalic,
+                _resultFont,
                 new Size(width, int.MaxValue),
                 TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-            return Math.Max(28, size.Height + CardPadY * 2);
+            // Extra air for 1.28 line-height used at paint time.
+            return Math.Max(48, (int)(size.Height * 1.2) + CardPadY * 2);
         }
 
         if (_resultImage is not null && !_selection.IsEmpty)
-            return Math.Max(28, _selection.Height);
-        return 28;
+            return Math.Max(44, _selection.Height);
+        return 48;
     }
 
     private void DrawCompareToggle(Graphics g)
@@ -722,7 +735,6 @@ public sealed class CaptureOverlayForm : Form
             .Where(s => !string.IsNullOrWhiteSpace(s)));
         if (string.IsNullOrWhiteSpace(text))
             text = _targetText;
-        // Still open main even when pairs are empty (rendered-image-only replies).
         OcrTextForMain = string.IsNullOrWhiteSpace(text) ? "" : text.Trim();
         if (!string.IsNullOrWhiteSpace(OcrTextForMain))
         {
@@ -732,6 +744,8 @@ public sealed class CaptureOverlayForm : Form
         _copyDone = true;
         Invalidate(InflateRect(_copyButton, 4));
         Update();
+        // Copy stays a clipboard action. Host decides whether to also fill the main pane
+        // (and must not force-show a window that was in the tray).
         Finish(CaptureOverlayResultKind.SendToMain);
     }
 
@@ -800,7 +814,6 @@ public sealed class CaptureOverlayForm : Form
         Result = new CaptureOverlayResult { Kind = kind };
         Cursor = Cursors.Default;
         Cursor.Current = Cursors.Default;
-        DialogResult = kind == CaptureOverlayResultKind.Selection ? DialogResult.OK : DialogResult.Cancel;
         Close();
     }
 
@@ -812,10 +825,12 @@ public sealed class CaptureOverlayForm : Form
             _dimmed.Dispose();
             _resultImage?.Dispose();
             _uiFont.Dispose();
-            _uiFontItalic.Dispose();
+            _resultFont.Dispose();
             _toggleLabelFont.Dispose();
             _whiteBrush.Dispose();
-            _targetBrush.Dispose();
+            _cardFill.Dispose();
+            _cardShadow.Dispose();
+            _resultText.Dispose();
             _statusBg.Dispose();
             _handleFill.Dispose();
             _toggleOnBg.Dispose();
@@ -825,7 +840,6 @@ public sealed class CaptureOverlayForm : Form
             _handleOutline.Dispose();
             _cardBorder.Dispose();
             _centerFormat.Dispose();
-            _cardFormat.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -923,13 +937,4 @@ public sealed class CaptureOverlayForm : Form
         return new Rectangle(x, y, w, h);
     }
 
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            var cp = base.CreateParams;
-            cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
-            return cp;
-        }
-    }
 }

@@ -6,7 +6,7 @@ namespace Glance.App;
 internal sealed class TrayIconHost : IDisposable
 {
     private readonly IntPtr _hwnd;
-    private readonly WndProc _proc;
+    private readonly HiddenMessageHwnd.WndProc _proc;
     private readonly Action _show;
     private readonly Action _quit;
     private readonly Action _capture;
@@ -31,15 +31,7 @@ internal sealed class TrayIconHost : IDisposable
         _quit = quit;
         _capture = capture;
         _proc = WndProcImpl;
-        var wc = new WNDCLASS
-        {
-            lpszClassName = "GlanceTrayHidden",
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc),
-            hInstance = GetModuleHandle(null),
-        };
-        RegisterClass(ref wc);
-        _hwnd = CreateWindowEx(0, "GlanceTrayHidden", "", 0, 0, 0, 0, 0,
-            new IntPtr(-3), IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        _hwnd = HiddenMessageHwnd.Create("GlanceTrayHidden", _proc);
 
         _icon = AppIconLoader.LoadTrayIconHandle();
         var data = new NOTIFYICONDATA
@@ -105,23 +97,6 @@ internal sealed class TrayIconHost : IDisposable
             AppIconLoader.DestroyIcon(_icon);
     }
 
-    private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WNDCLASS
-    {
-        public uint style;
-        public IntPtr lpfnWndProc;
-        public int cbClsExtra;
-        public int cbWndExtra;
-        public IntPtr hInstance;
-        public IntPtr hIcon;
-        public IntPtr hCursor;
-        public IntPtr hbrBackground;
-        public string lpszMenuName;
-        public string lpszClassName;
-    }
-
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct NOTIFYICONDATA
     {
@@ -137,15 +112,6 @@ internal sealed class TrayIconHost : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern ushort RegisterClass(ref WNDCLASS lpWndClass);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateWindowEx(
-        int dwExStyle, string lpClassName, string lpWindowName, int dwStyle,
-        int x, int y, int nWidth, int nHeight,
-        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -170,7 +136,4 @@ internal sealed class TrayIconHost : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandle(string? lpModuleName);
 }

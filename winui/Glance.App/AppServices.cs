@@ -21,8 +21,9 @@ public sealed class AppServices
     public WordbookStore Wordbook { get; }
     public YoudaoClient Youdao { get; } = new();
     public YoudaoDictClient Dict { get; } = new();
-    public TextTranslator Translator { get; } = new();
     public CaptureService Capture { get; }
+    private readonly BingTranslateClient _bingTranslate = new();
+    private readonly LlmTranslateClient _llmTranslate = new();
     public AppUpdateService Updates { get; }
 
     public MainWindow? MainWindow { get; set; }
@@ -69,7 +70,6 @@ public sealed class AppServices
 
     public AppServices()
     {
-        Store.Ensure();
         Wordbook = new WordbookStore(Store.BaseDir);
         Capture = new CaptureService(Youdao, Store);
         var localUpdate = Environment.GetEnvironmentVariable("GLANCE_UPDATE_SOURCE");
@@ -137,11 +137,10 @@ public sealed class AppServices
             _pendingActivate = false;
             ShowMainWindow();
         }
-        Store.Ensure();
         var settings = Store.LoadSettings();
         ApplyPin(settings.PinOnTop);
         ApplyAutostart(settings.Autostart);
-        ReregisterHotkeys(settings);
+        _ = TryReregisterHotkeys(settings, out _);
         ApplyWordCapture(settings.WordCaptureEnabled, settings.WordCaptureMode);
         _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
@@ -373,8 +372,11 @@ public sealed class AppServices
 
     public void SuspendHotkeys() => _hotkeys.UnregisterAll();
 
-    public void ReregisterHotkeys(TranslatorSettings settings)
-        => _ = TryReregisterHotkeys(settings, out _);
+    public Task<TextTranslationResult> TranslateTextAsync(
+        string text, string from, string to, TranslatorSettings settings, CancellationToken ct = default)
+        => settings.TextTranslateEngine == TextTranslateEngine.Llm
+            ? _llmTranslate.TranslateAsync(text, from, to, settings, ct)
+            : _bingTranslate.TranslateAsync(text, from, to, settings, ct);
 
     /// <returns>false if any chord failed to register; <paramref name="failed"/> lists labels.</returns>
     public bool TryReregisterHotkeys(TranslatorSettings settings, out List<string> failed)
@@ -447,15 +449,14 @@ public sealed class AppServices
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
                     ? "未识别到文字"
                     : "已复制识别文字");
-                // Stay out of the way — don't force the main window forward.
-                showMainAfter = wasShown;
             }
             else if (result.ApplyToMain)
             {
+                // Fill the main pane when asked, but never yank a tray/hidden window forward.
+                showMainAfter = wasShown;
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
-                    ? "已打开主窗口（未识别到原文）"
-                    : "已送入主窗口（可点朗读）");
-                showMainAfter = true;
+                    ? (wasShown ? "已送入主窗口（未识别到原文）" : "未识别到文字")
+                    : (wasShown ? "已送入主窗口（可点朗读）" : "已复制识别文字"));
             }
             else if (result.Cancelled)
                 ReportStatus("");

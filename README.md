@@ -65,4 +65,4 @@ Update feed defaults to `https://github.com/vce27/Glance` Releases. Override loc
 
 ## Hotkeys
 
-Configured in settings (Tauri-style strings still accepted), e.g. `F4`, `Alt+M`, `CommandOrControl+Shift+X`.
+Configured in settings, e.g. `F4`, `Alt+M`, `Ctrl+Shift+X`.

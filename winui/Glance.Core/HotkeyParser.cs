@@ -23,11 +23,8 @@ public static class HotkeyParser
         foreach (var part in raw.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             var p = part.Trim();
-            // CommandOrControl / CmdOrCtrl kept so older settings.json still parse.
             if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("Control", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("CommandOrControl", StringComparison.OrdinalIgnoreCase) ||
-                p.Equals("CmdOrCtrl", StringComparison.OrdinalIgnoreCase))
+                p.Equals("Control", StringComparison.OrdinalIgnoreCase))
             {
                 mods |= HotkeySpec.ModControl;
             }

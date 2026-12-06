@@ -16,7 +16,7 @@ public sealed class BingTranslateClient
 
     private HttpClient ClientFor(TranslatorSettings settings)
     {
-        var key = ProxyResolver.Resolve(settings) ?? "";
+        var key = ProxyResolver.CacheKey(settings, allowAutoRedirect: false);
         if (_proxyKey != key)
         {
             _token = null;

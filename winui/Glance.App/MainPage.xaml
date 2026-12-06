@@ -196,12 +196,12 @@
 
             <Border
                 Grid.Column="1"
-                MinHeight="112"
+                MinHeight="128"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8">
-                <Grid Padding="12,10,10,6" RowSpacing="2">
+                <Grid Padding="14,12,12,8" RowSpacing="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
@@ -209,7 +209,10 @@
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="OutputBox"
-                        MaxHeight="160"
+                        MaxHeight="220"
+                        MinHeight="88"
+                        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+                        FontSize="17"
                         IsReadOnly="True"
                         PlaceholderText=""
                         Style="{StaticResource GlancePaneTextBoxStyle}">

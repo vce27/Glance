@@ -25,9 +25,6 @@ public sealed class DictSenseRow
 {
     public string Pos { get; init; } = "";
     public string Meaning { get; init; } = "";
-    /// <summary>Text to speak for this row (usually the English headword).</summary>
-    public string SpeakText { get; init; } = "";
-    public bool CanSpeak => !string.IsNullOrWhiteSpace(SpeakText);
 }
 
 public sealed partial class MainPage : Page
@@ -627,7 +624,7 @@ public sealed partial class MainPage : Page
             _settings = settings;
             SetStatus(force ? $"重新翻译中 · {engine}" : $"翻译中 · {engine}");
             var sw = Stopwatch.StartNew();
-            var result = await _services.Translator.TranslateAsync(
+            var result = await _services.TranslateTextAsync(
                 text, LangValue(FromLangBox), LangValue(ToLangBox), settings);
             sw.Stop();
             if (seq != _translateSeq) return;

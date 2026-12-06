@@ -168,7 +168,7 @@ public sealed partial class SettingsWindow : Window
             SetHotkeyButton(CopyHotkeyButton, string.IsNullOrEmpty(prevCopy) ? null : prevCopy);
             SetHotkeyButton(PopupHotkeyButton, prevPopup);
             _services.ApplyAutostart(_settings.Autostart);
-            _services.ReregisterHotkeys(_settings);
+            _ = _services.TryReregisterHotkeys(_settings, out _);
             return;
         }
 
@@ -195,7 +195,7 @@ public sealed partial class SettingsWindow : Window
                     SetHotkeyButton(PopupHotkeyButton, prevPopup);
                 }
             });
-            _services.ReregisterHotkeys(_settings);
+            _ = _services.TryReregisterHotkeys(_settings, out _);
         }
         else
         {
@@ -331,7 +331,7 @@ public sealed partial class SettingsWindow : Window
             SetHotkeyButton(_hotkeyRecordingButton, _hotkeyRecordingPrevious);
         _hotkeyRecordingButton = null;
         _hotkeyRecordingPrevious = null;
-        _services.ReregisterHotkeys(_services.Store.LoadSettings());
+        _ = _services.TryReregisterHotkeys(_services.Store.LoadSettings(), out _);
     }
 
     private void StopHotkeyPoll()
