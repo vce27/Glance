@@ -17,7 +17,6 @@ internal sealed class WordCaptureService : IDisposable
     private const int WmLButtonDown = 0x0201;
     private const int WmLButtonUp = 0x0202;
     private const int WmCopy = 0x0301;
-    private const int WmQuit = 0x0012;
     private const int WmAppCapture = 0x8001; // WM_APP+1 — dispatch capture off the LL-hook thread
     private const int WmAppSyncKbHook = 0x8002; // install/remove keyboard hook for DoubleCtrl
     private const int GaRoot = 2;
@@ -55,14 +54,12 @@ internal sealed class WordCaptureService : IDisposable
         RegexOptions.Compiled);
 
     private readonly object _gate = new();
+    private readonly LowLevelHookThread _pump = new("glance-word-capture");
     private IntPtr _hook;
     private IntPtr _kbHook;
     private HookProc? _proc;
     private HookProc? _kbProc;
-    private Thread? _thread;
-    private uint _threadId;
     private volatile bool _enabled;
-    private volatile bool _stop;
     private volatile WordCaptureMode _mode = WordCaptureMode.Icon;
     private int _downX, _downY;
     private int _dragX0, _dragY0;
@@ -98,111 +95,90 @@ internal sealed class WordCaptureService : IDisposable
 
     private void EnsureStarted()
     {
-        lock (_gate)
+        if (_pump.IsRunning) return;
+        _pump.Start(
+            onStart: () =>
+            {
+                _proc = HookCallback;
+                _kbProc = KeyboardHookCallback;
+                lock (_gate)
+                {
+                    _hook = SetWindowsHookEx(WhMouseLl, _proc, GetModuleHandle(null), 0);
+                    // Keyboard hook only when needed — keeps Ctrl+C path clear in Icon/Auto modes.
+                    if (_mode == WordCaptureMode.DoubleCtrl)
+                        _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
+                }
+            },
+            onStop: () =>
+            {
+                lock (_gate)
+                {
+                    if (_kbHook != IntPtr.Zero)
+                    {
+                        UnhookWindowsHookEx(_kbHook);
+                        _kbHook = IntPtr.Zero;
+                    }
+                    if (_hook != IntPtr.Zero)
+                    {
+                        UnhookWindowsHookEx(_hook);
+                        _hook = IntPtr.Zero;
+                    }
+                }
+            },
+            onMessage: OnPumpMessage);
+    }
+
+    private bool OnPumpMessage(LowLevelHookThread.Msg msg)
+    {
+        if (msg.message == WmAppSyncKbHook)
         {
-            if (_hook != IntPtr.Zero) return;
-            _stop = false;
-            _thread = new Thread(ThreadMain)
+            SyncKeyboardHook();
+            return true;
+        }
+        if (msg.message == WmAppCapture)
+        {
+            // Never run capture (Sleep/clipboard) on the LL-hook thread —
+            // that stalls every mouse event system-wide.
+            var x = unchecked((int)msg.wParam.ToInt64());
+            var y = unchecked((int)msg.lParam.ToInt64());
+            var dragX0 = _dragX0;
+            var dragY0 = _dragY0;
+            if (Interlocked.CompareExchange(ref _captureBusy, 1, 0) != 0)
+                return true;
+            var worker = new Thread(() =>
+            {
+                try { TryCapture(x, y, dragX0, dragY0); }
+                finally { Interlocked.Exchange(ref _captureBusy, 0); }
+            })
             {
                 IsBackground = true,
-                Name = "glance-word-capture",
+                Name = "glance-word-capture-work",
             };
-            _thread.SetApartmentState(ApartmentState.STA);
-            _thread.Start();
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            return true;
         }
+        return false;
     }
 
     private void Stop()
     {
-        _stop = true;
         _enabled = false;
         _down = false;
         ClearArmed();
-        uint tid = 0;
-        lock (_gate) tid = _threadId;
-        if (tid != 0)
-            PostThreadMessage((int)tid, WmQuit, IntPtr.Zero, IntPtr.Zero);
-        try { _thread?.Join(1500); } catch { /* ignore */ }
-        lock (_gate)
-        {
-            _thread = null;
-            _hook = IntPtr.Zero;
-            _kbHook = IntPtr.Zero;
-            _threadId = 0;
-        }
+        _pump.Stop();
     }
 
-    public void Dispose() => Stop();
-
-    private void ThreadMain()
+    public void Dispose()
     {
-        _threadId = GetCurrentThreadId();
-        _proc = HookCallback;
-        _kbProc = KeyboardHookCallback;
-        _hook = SetWindowsHookEx(WhMouseLl, _proc, GetModuleHandle(null), 0);
-        // Keyboard hook only when needed — keeps Ctrl+C path clear in Icon/Auto modes.
-        if (_mode == WordCaptureMode.DoubleCtrl)
-            _kbHook = SetWindowsHookEx(WhKeyboardLl, _kbProc, GetModuleHandle(null), 0);
-        try
-        {
-            while (!_stop && GetMessage(out var msg, IntPtr.Zero, 0, 0))
-            {
-                if (msg.message == WmQuit) break;
-                if (msg.message == WmAppSyncKbHook)
-                {
-                    SyncKeyboardHook();
-                    continue;
-                }
-                if (msg.message == WmAppCapture)
-                {
-                    // Never run capture (Sleep/clipboard) on the LL-hook thread —
-                    // that stalls every mouse event system-wide.
-                    var x = unchecked((int)msg.wParam.ToInt64());
-                    var y = unchecked((int)msg.lParam.ToInt64());
-                    var dragX0 = _dragX0;
-                    var dragY0 = _dragY0;
-                    if (Interlocked.CompareExchange(ref _captureBusy, 1, 0) != 0)
-                        continue;
-                    var worker = new Thread(() =>
-                    {
-                        try { TryCapture(x, y, dragX0, dragY0); }
-                        finally { Interlocked.Exchange(ref _captureBusy, 0); }
-                    })
-                    {
-                        IsBackground = true,
-                        Name = "glance-word-capture-work",
-                    };
-                    worker.SetApartmentState(ApartmentState.STA);
-                    worker.Start();
-                    continue;
-                }
-                TranslateMessage(ref msg);
-                DispatchMessage(ref msg);
-            }
-        }
-        finally
-        {
-            if (_kbHook != IntPtr.Zero)
-            {
-                UnhookWindowsHookEx(_kbHook);
-                _kbHook = IntPtr.Zero;
-            }
-            if (_hook != IntPtr.Zero)
-            {
-                UnhookWindowsHookEx(_hook);
-                _hook = IntPtr.Zero;
-            }
-            _threadId = 0;
-        }
+        Stop();
+        _pump.Dispose();
     }
 
     public void SetMode(WordCaptureMode mode)
     {
         _mode = mode;
-        uint tid;
-        lock (_gate) tid = _threadId;
-        if (tid != 0)
-            PostThreadMessage(unchecked((int)tid), WmAppSyncKbHook, IntPtr.Zero, IntPtr.Zero);
+        _pump.Post(WmAppSyncKbHook, IntPtr.Zero, IntPtr.Zero);
     }
 
     private void SyncKeyboardHook()
@@ -307,8 +283,7 @@ internal sealed class WordCaptureService : IDisposable
                     _dragX0 = _downX;
                     _dragY0 = _downY;
                     // Post only — capture (Sleep/clipboard/UIA) runs on a worker STA, never here.
-                    PostThreadMessage(
-                        unchecked((int)_threadId), WmAppCapture, (IntPtr)info.pt.X, (IntPtr)info.pt.Y);
+                    _pump.Post(WmAppCapture, (IntPtr)info.pt.X, (IntPtr)info.pt.Y);
                 }
                 _armedDoubleClick = false;
             }
@@ -462,6 +437,8 @@ internal sealed class WordCaptureService : IDisposable
         if (hwnd == IntPtr.Zero) return null;
         // Probe must never wipe the board first (see SelectionClipboard policy).
         var previous = SelectionClipboard.SnapshotUnicodeText();
+        // Image/files on the board cannot be restored from a unicode snapshot — skip steal.
+        if (!SelectionClipboard.CanSafelyProbeCopy(previous)) return null;
         string? stolen = null;
         uint seqWhenStolen = 0;
         try
@@ -487,6 +464,8 @@ internal sealed class WordCaptureService : IDisposable
     {
         var previous = SelectionClipboard.SnapshotUnicodeText();
         // Never wipe the clipboard before Ctrl+C — if the host ignores copy, wiping leaves paste broken.
+        // Never steal over non-text clipboard content we cannot put back.
+        if (!SelectionClipboard.CanSafelyProbeCopy(previous)) return null;
 
         keybd_event(0x11, 0, 0, UIntPtr.Zero);
         keybd_event(0x43, 0, 0, UIntPtr.Zero);
@@ -533,17 +512,6 @@ internal sealed class WordCaptureService : IDisposable
         public UIntPtr DwExtraInfo;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Msg
-    {
-        public IntPtr hwnd;
-        public uint message;
-        public IntPtr wParam;
-        public IntPtr lParam;
-        public uint time;
-        public Point pt;
-    }
-
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
 
@@ -555,21 +523,6 @@ internal sealed class WordCaptureService : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandle(string? lpModuleName);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll")]
-    private static extern bool GetMessage(out Msg lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
-
-    [DllImport("user32.dll")]
-    private static extern bool TranslateMessage(ref Msg lpMsg);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr DispatchMessage(ref Msg lpMsg);
-
-    [DllImport("user32.dll")]
-    private static extern bool PostThreadMessage(int idThread, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

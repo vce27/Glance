@@ -43,7 +43,7 @@ public sealed class TranslatorSettings
     public bool PinOnTop { get; set; }
     /// <summary>light | dark</summary>
     public string UiTheme { get; set; } = "light";
-    /// <summary>Check GitHub for Velopack updates after startup and preload the package.</summary>
+    /// <summary>Check GitHub for Velopack updates after startup (download only when user installs).</summary>
     public bool AutoCheckUpdates { get; set; } = true;
     /// <summary>Show translation compare card under the screenshot selection.</summary>
     public bool ShowCompareOverlay { get; set; } = true;
@@ -51,6 +51,8 @@ public sealed class TranslatorSettings
     public bool WordCaptureEnabled { get; set; } = true;
     /// <summary>How划词 results appear after a selection.</summary>
     public WordCaptureMode WordCaptureMode { get; set; } = WordCaptureMode.Icon;
+    /// <summary>Block Left/Right Win keys while Glance is running (Start menu / Win+ chords).</summary>
+    public bool DisableWinKey { get; set; } = false;
 }
 
 public sealed class TranslationPair

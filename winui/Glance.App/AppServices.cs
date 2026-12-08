@@ -39,6 +39,7 @@ public sealed class AppServices
     private WordCaptureWindow? _wordCaptureWindow;
     private WordCaptureIconHost? _wordCaptureIcon;
     private readonly WordCaptureService _wordCapture = new();
+    private readonly WinKeyBlockService _winKeyBlock = new();
     private readonly HotkeyWindow _hotkeys = new();
     private TrayIconHost? _tray;
     private Mutex? _singleInstance;
@@ -142,6 +143,7 @@ public sealed class AppServices
         ApplyAutostart(settings.Autostart);
         _ = TryReregisterHotkeys(settings, out _);
         ApplyWordCapture(settings.WordCaptureEnabled, settings.WordCaptureMode);
+        ApplyWinKeyBlock(settings.DisableWinKey);
         _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
         _wordCapture.PointerDown += OnWordCapturePointerDown;
@@ -156,6 +158,7 @@ public sealed class AppServices
             // Close-to-tray handled in MainWindow; this is final exit.
             _hotkeys.UnregisterAll();
             _wordCapture.Dispose();
+            _winKeyBlock.Dispose();
             _wordCaptureIcon?.Dispose();
             _wordCaptureIcon = null;
             _tray?.Dispose();
@@ -256,6 +259,9 @@ public sealed class AppServices
         AutostartHelper.Apply(enabled, exe);
     }
 
+    public void ApplyWinKeyBlock(bool enabled)
+        => _winKeyBlock.SetEnabled(enabled);
+
     public void ApplyWordCapture(bool enabled, WordCaptureMode? mode = null)
     {
         if (mode is { } m)
@@ -330,7 +336,7 @@ public sealed class AppServices
         _prefetchCts = new CancellationTokenSource();
         var cts = _prefetchCts;
         _prefetchWord = text;
-        _prefetchTask = Dict.LookupAsync(text, cts.Token);
+        _prefetchTask = Dict.LookupAsync(text, Store.LoadSettings(), cts.Token);
     }
 
     private async void OpenWordCaptureLookup(string text, int screenX, int screenY)
@@ -522,6 +528,7 @@ public sealed class AppServices
     {
         _hotkeys.UnregisterAll();
         _wordCapture.Dispose();
+        _winKeyBlock.Dispose();
         _wordCaptureIcon?.Dispose();
         _wordCaptureIcon = null;
         _tray?.Dispose();
@@ -547,8 +554,9 @@ public sealed class AppServices
         {
             if (!IsWindowVisible(hwnd) && !MainWindow.AppWindow.IsVisible)
             {
-                // One short settle after cloak/hide; avoid a fixed 50ms tax every capture.
-                await Task.Delay(16);
+                // Brief DWM settle so Mica/light chrome is gone before CopyFromScreen
+                // (otherwise the grab sometimes contains a white flash of the main window).
+                await Task.Delay(32);
                 return;
             }
             await Task.Delay(16);

@@ -32,8 +32,9 @@ public sealed class YoudaoClient
         form.Add(new StringContent(sign), "sign");
         form.Add(new StringContent(fromLang), "from");
         form.Add(new StringContent(toLang), "to");
-        form.Add(new StringContent("true"), "isSaveHistory");
-        form.Add(new StringContent("true"), "isSyncSaveHistory");
+        // Do not ask Youdao to keep OCR images in cloud history (screens may contain secrets).
+        form.Add(new StringContent("false"), "isSaveHistory");
+        form.Add(new StringContent("false"), "isSyncSaveHistory");
         form.Add(new StringContent("photo_translate"), "funDesc");
 
         using var resp = await _http.Get(settings).PostAsync("https://ocrtran.youdao.com/ocr/imgtranocr", form, ct);

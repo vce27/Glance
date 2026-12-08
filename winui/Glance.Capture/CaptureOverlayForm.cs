@@ -292,24 +292,31 @@ public sealed class CaptureOverlayForm : Form
 
     private void DrawTranslationInSelection(Graphics g)
     {
-        // Cover original — selection itself is the translated view.
+        // Keep original pixels under a translucent veil — opaque white made large
+        // selections look like the whole capture "went white".
+        g.DrawImage(_screen, 0, 0, Width, Height);
+        using var veil = new SolidBrush(Color.FromArgb(210, 252, 252, 252));
         using (var path = RoundedRect(_selection, Math.Min(CardRadius, Math.Min(_selection.Width, _selection.Height) / 4)))
-            g.FillPath(_cardFill, path);
+            g.FillPath(veil, path);
         DrawLaidOutTranslation(g, _selection);
     }
 
     /// <summary>
     /// Prefer Youdao's layout image for diagrams; thin / text-only selections use plain text.
+    /// Skip blank/white layout images — those used to wash the selection white.
     /// </summary>
     private void DrawLaidOutTranslation(Graphics g, Rectangle dest)
     {
         var thin = dest.Height <= 48;
+        var hasText = !string.IsNullOrWhiteSpace(_targetText);
         var canStretchImage = _resultImage is not null
             && !thin
             && _resultImage.Height > 0
-            && dest.Height >= _resultImage.Height * 0.45;
+            && dest.Height >= _resultImage.Height * 0.45
+            && !LooksMostlyBlank(_resultImage);
 
-        if (canStretchImage)
+        // Prefer readable text when we have it; only stretch image for diagram-like replies.
+        if (canStretchImage && !hasText)
         {
             var old = g.InterpolationMode;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -325,8 +332,36 @@ public sealed class CaptureOverlayForm : Form
         if (!thin && regionCount >= 2 && TryDrawRegionTexts(g, dest))
             return;
 
-        if (!string.IsNullOrWhiteSpace(_targetText))
+        if (hasText)
             DrawPlainTranslation(g, dest, thin);
+        else if (canStretchImage)
+        {
+            var old = g.InterpolationMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SetClip(dest, CombineMode.Replace);
+            g.DrawImage(_resultImage!, dest, new Rectangle(0, 0, _resultImage!.Width, _resultImage.Height), GraphicsUnit.Pixel);
+            g.ResetClip();
+            g.InterpolationMode = old;
+        }
+    }
+
+    /// <summary>Youdao sometimes returns a near-white layout JPEG; stretching it looks like a whiteout.</summary>
+    internal static bool LooksMostlyBlank(Bitmap bmp)
+    {
+        if (bmp.Width < 2 || bmp.Height < 2) return true;
+        var nearWhite = 0;
+        var samples = 0;
+        const int stepX = 8;
+        const int stepY = 8;
+        for (var y = 0; y < bmp.Height; y += Math.Max(1, bmp.Height / stepY))
+        for (var x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / stepX))
+        {
+            var c = bmp.GetPixel(x, y);
+            samples++;
+            if (c.A < 20 || (c.R >= 245 && c.G >= 245 && c.B >= 245))
+                nearWhite++;
+        }
+        return samples > 0 && nearWhite * 10 >= samples * 9;
     }
 
     private void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin)
@@ -407,16 +442,7 @@ public sealed class CaptureOverlayForm : Form
 
     private int MeasureTranslationHeight()
     {
-        // Keep card aspect close to the layout image / selection so positions stay recognizable.
-        if (_resultImage is not null && !_selection.IsEmpty && _resultImage.Width > 0)
-        {
-            var h = (int)Math.Round(_selection.Width * (double)_resultImage.Height / _resultImage.Width);
-            return Math.Clamp(h, 44, Math.Max(44, Height - 8));
-        }
-
-        if (_pairs.Any(p => p.Bounds is not null) && !_selection.IsEmpty)
-            return Math.Max(44, _selection.Height);
-
+        // Prefer text height — image-aspect cards from blank Youdao JPEGs grew into huge white slabs.
         if (!string.IsNullOrWhiteSpace(_targetText))
         {
             var width = Math.Max(48, (_selection.IsEmpty ? 240 : _selection.Width) - CardPadX * 2);
@@ -426,11 +452,22 @@ public sealed class CaptureOverlayForm : Form
                 new Size(width, int.MaxValue),
                 TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
             // Extra air for 1.28 line-height used at paint time.
-            return Math.Max(48, (int)(size.Height * 1.2) + CardPadY * 2);
+            var textH = Math.Max(48, (int)(size.Height * 1.2) + CardPadY * 2);
+            var cap = _selection.IsEmpty ? 280 : Math.Max(72, Math.Min(280, (int)(_selection.Height * 1.4)));
+            return Math.Min(textH, Math.Max(cap, Height - 8));
         }
 
-        if (_resultImage is not null && !_selection.IsEmpty)
-            return Math.Max(44, _selection.Height);
+        if (_resultImage is not null && !_selection.IsEmpty && _resultImage.Width > 0
+            && !LooksMostlyBlank(_resultImage))
+        {
+            var h = (int)Math.Round(_selection.Width * (double)_resultImage.Height / _resultImage.Width);
+            var cap = Math.Max(72, Math.Min(280, (int)(_selection.Height * 1.4)));
+            return Math.Clamp(h, 44, Math.Min(cap, Height - 8));
+        }
+
+        if (_pairs.Any(p => p.Bounds is not null) && !_selection.IsEmpty)
+            return Math.Max(44, Math.Min(_selection.Height, 280));
+
         return 48;
     }
 

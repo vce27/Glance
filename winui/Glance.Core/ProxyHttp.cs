@@ -50,6 +50,7 @@ public sealed class ProxiedHttp
 {
     private HttpClient? _http;
     private string _key = "";
+    private readonly object _gate = new();
 
     public HttpClient Get(
         TranslatorSettings settings,
@@ -57,13 +58,21 @@ public sealed class ProxiedHttp
         Action<HttpClient>? configure = null)
     {
         var key = ProxyResolver.CacheKey(settings, allowAutoRedirect);
-        if (_http is not null && _key == key)
-            return _http;
+        lock (_gate)
+        {
+            if (_http is not null && _key == key)
+                return _http;
 
-        _http?.Dispose();
-        _http = new HttpClient(ProxyResolver.CreateHandler(settings, allowAutoRedirect));
-        configure?.Invoke(_http);
-        _key = key;
-        return _http;
+            // Do not Dispose the previous client — in-flight OCR/translate may still use it.
+            // Proxy flips are rare; leaking one HttpClient is cheaper than breaking a request.
+            var next = new HttpClient(ProxyResolver.CreateHandler(settings, allowAutoRedirect))
+            {
+                Timeout = TimeSpan.FromSeconds(30),
+            };
+            configure?.Invoke(next);
+            _http = next;
+            _key = key;
+            return next;
+        }
     }
 }

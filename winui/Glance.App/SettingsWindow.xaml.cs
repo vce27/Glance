@@ -74,6 +74,7 @@ public sealed partial class SettingsWindow : Window
         _loadingUi = true;
         _settings = _services.Store.LoadSettings();
         AutostartSwitch.IsOn = _settings.Autostart;
+        DisableWinKeySwitch.IsOn = _settings.DisableWinKey;
         CompareOverlaySwitch.IsOn = _settings.ShowCompareOverlay;
         WordCaptureSwitch.IsOn = _settings.WordCaptureEnabled;
         ApplyWordCaptureModeUi(_settings.WordCaptureMode);
@@ -140,6 +141,7 @@ public sealed partial class SettingsWindow : Window
             prevPopup = prev.PopupShortcut;
 
             prev.Autostart = AutostartSwitch.IsOn;
+            prev.DisableWinKey = DisableWinKeySwitch.IsOn;
             prev.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
             prev.WordCaptureEnabled = WordCaptureSwitch.IsOn;
             prev.WordCaptureMode = ReadWordCaptureMode();
@@ -246,6 +248,8 @@ public sealed partial class SettingsWindow : Window
                 : Visibility.Collapsed;
             _services.ApplyWordCapture(WordCaptureSwitch.IsOn, ReadWordCaptureMode());
         }
+        if (ReferenceEquals(sender, DisableWinKeySwitch))
+            _services.ApplyWinKeyBlock(DisableWinKeySwitch.IsOn);
     }
 
     private void OnWordCaptureModeChanged(object sender, RoutedEventArgs e)
@@ -478,9 +482,8 @@ public sealed partial class SettingsWindow : Window
         else
         {
             UpdateStatusText.Text =
-                $"发现新版本 v{outcome.RemoteVersion}（当前 v{outcome.CurrentVersion}），正在准备下载…";
-            ApplyUpdateButton.Content = "安装并重启";
-            updates.StartBackgroundDownload();
+                $"发现新版本 v{outcome.RemoteVersion}（当前 v{outcome.CurrentVersion}），点「下载并安装」开始";
+            ApplyUpdateButton.Content = "下载并安装";
         }
     }
 
@@ -506,7 +509,7 @@ public sealed partial class SettingsWindow : Window
                 UpdateCheckKind.UpdateAvailable when _services.Updates.IsDownloadReady
                     => $"v{outcome.RemoteVersion} 已就绪，可安装",
                 UpdateCheckKind.UpdateAvailable
-                    => $"发现 v{outcome.RemoteVersion}，正在后台下载…",
+                    => $"发现 v{outcome.RemoteVersion}，可下载安装",
                 UpdateCheckKind.Failed => outcome.Message.Split('\n')[0],
                 _ => "已是最新版本",
             });

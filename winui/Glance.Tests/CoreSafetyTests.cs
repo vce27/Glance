@@ -1,0 +1,137 @@
+using Glance.Core;
+using Xunit;
+
+namespace Glance.Tests;
+
+public class CoreSafetyTests
+{
+    [Theory]
+    [InlineData("Ctrl+Shift+X", true)]
+    [InlineData("F4", true)]
+    [InlineData("Ctrl+", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void HotkeyParser_TryParse(string? raw, bool ok)
+    {
+        Assert.Equal(ok, HotkeyParser.TryParse(raw, out _));
+    }
+
+    [Fact]
+    public void HotkeyParser_Canonicalize_normalizes_case()
+    {
+        Assert.Equal("Ctrl+Shift+X", HotkeyParser.Canonicalize("ctrl+shift+x"));
+        Assert.Equal("F4", HotkeyParser.Canonicalize("f4"));
+    }
+
+    [Fact]
+    public void Youdao_upload_sign_is_stable()
+    {
+        var bytes = "glance-sign-fixture"u8.ToArray();
+        var a = YoudaoClient.BuildUploadSign("deskdict", bytes, "0.123");
+        var b = YoudaoClient.BuildUploadSign("deskdict", bytes, "0.123");
+        Assert.Equal(a, b);
+        Assert.Equal(32, a.Length);
+    }
+
+    [Fact]
+    public void Youdao_image_translate_must_not_save_cloud_history()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "YoudaoClient.cs");
+        if (!File.Exists(path))
+        {
+            // Fixture optional — assert via source next to Core if present.
+            path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Glance.Core", "YoudaoClient.cs"));
+        }
+        Assert.True(File.Exists(path), "YoudaoClient.cs not found for history-flag contract");
+        var src = File.ReadAllText(path);
+        Assert.Contains("\"false\"), \"isSaveHistory\"", src, StringComparison.Ordinal);
+        Assert.Contains("\"false\"), \"isSyncSaveHistory\"", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"true\"), \"isSaveHistory\"", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConfigStore_survives_corrupt_file_and_roundtrips_settings()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "glance-config-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "settings.json"), "{ not json");
+            var store = new ConfigStore(dir);
+            var loaded = store.LoadSettings();
+            Assert.NotNull(loaded);
+            Assert.Equal("auto", loaded.FromLang);
+
+            loaded.Hotkey = "Ctrl+Alt+G";
+            loaded.LlmConfig.ApiKey = "sk-test-key";
+            store.SaveSettings(loaded);
+
+            var disk = File.ReadAllText(Path.Combine(dir, "settings.json"));
+            Assert.Contains("dpapi:", disk, StringComparison.Ordinal);
+            Assert.DoesNotContain("sk-test-key", disk, StringComparison.Ordinal);
+
+            var again = store.LoadSettings();
+            Assert.Equal("Ctrl+Alt+G", again.Hotkey);
+            Assert.Equal("sk-test-key", again.LlmConfig.ApiKey);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void SecretStore_roundtrip()
+    {
+        var wrapped = SecretStore.Protect("hello-secret");
+        Assert.StartsWith("dpapi:", wrapped, StringComparison.Ordinal);
+        Assert.Equal("hello-secret", SecretStore.Unprotect(wrapped));
+        Assert.Equal("legacy-plain", SecretStore.Unprotect("legacy-plain"));
+    }
+
+    [Fact]
+    public void WordbookStore_upsert_remove_is_consistent()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "glance-wb-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new WordbookStore(dir);
+            store.Upsert("hello", "你好", "həˈloʊ");
+            Assert.True(store.Contains("Hello"));
+            Assert.True(store.RemoveByWord("HELLO"));
+            Assert.False(store.Contains("hello"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void Update_check_must_not_auto_download()
+    {
+        var path = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "Glance.App", "AppUpdateService.cs"));
+        Assert.True(File.Exists(path), path);
+        var src = File.ReadAllText(path);
+        var start = src.IndexOf("public async Task<UpdateCheckOutcome> CheckAsync", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var brace = src.IndexOf('{', start);
+        var depth = 0;
+        string body = "";
+        for (var i = brace; i < src.Length; i++)
+        {
+            if (src[i] == '{') depth++;
+            else if (src[i] == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    body = src[brace..(i + 1)];
+                    break;
+                }
+            }
+        }
+        Assert.DoesNotContain("StartBackgroundDownload", body, StringComparison.Ordinal);
+    }
+}

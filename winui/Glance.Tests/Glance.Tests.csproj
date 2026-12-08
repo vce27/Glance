@@ -19,10 +19,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Glance.Core\Glance.Core.csproj" />
+    <ProjectReference Include="..\Glance.Capture\Glance.Capture.csproj" />
   </ItemGroup>
 
-  <!-- Source-contract tests read this file from output to freeze hook/clipboard safety rules. -->
+  <!-- Source-contract tests read these files from output to freeze safety rules. -->
   <ItemGroup>
     <None Include="..\Glance.App\WordCaptureService.cs" Link="Fixtures\WordCaptureService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\AppServices.cs" Link="Fixtures\AppServices.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\AppUpdateService.cs" Link="Fixtures\AppUpdateService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Capture\CaptureOverlayForm.cs" Link="Fixtures\CaptureOverlayForm.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Core\YoudaoClient.cs" Link="Fixtures\YoudaoClient.cs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

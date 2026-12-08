@@ -110,16 +110,12 @@ public sealed class AppUpdateService
             var message = string.IsNullOrWhiteSpace(notes)
                 ? $"发现新版本 {remote}"
                 : $"发现新版本 {remote}\n\n更新说明：\n{notes}";
-            LastCheck = new UpdateCheckOutcome(
+            return LastCheck = new UpdateCheckOutcome(
                 UpdateCheckKind.UpdateAvailable,
                 CurrentVersionDisplay,
                 remote,
                 message,
                 notes);
-
-            // Fire-and-forget preload so install is one click.
-            StartBackgroundDownload();
-            return LastCheck;
         }
         catch (Exception ex)
         {

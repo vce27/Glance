@@ -8,6 +8,7 @@ namespace Glance.Core;
 /// 1) Never EmptyClipboard before a probe — a failed copy must not wipe the user's paste buffer.
 /// 2) Restore previous text only when we actually replaced the clipboard AND the sequence
 ///    number is unchanged (user did not copy something else mid-flight).
+/// 3) Never steal when the board holds non-text content we cannot restore (images/files).
 /// </summary>
 public static class SelectionClipboard
 {
@@ -15,6 +16,18 @@ public static class SelectionClipboard
     {
         if (stolen is null) return false;
         return GetClipboardSequenceNumber() == sequenceWhenStolen;
+    }
+
+    /// <summary>
+    /// Safe to send WM_COPY / Ctrl+C only when we can restore afterward:
+    /// unicode text was readable, or the clipboard was empty.
+    /// </summary>
+    public static bool CanSafelyProbeCopy(string? unicodeSnapshot)
+    {
+        if (unicodeSnapshot is not null) return true;
+        if (!TryOpenClipboard()) return false;
+        try { return CountClipboardFormats() == 0; }
+        finally { CloseClipboard(); }
     }
 
     public static uint SequenceNumber() => GetClipboardSequenceNumber();
@@ -130,6 +143,9 @@ public static class SelectionClipboard
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll")]
+    private static extern int CountClipboardFormats();
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr GetClipboardData(uint uFormat);

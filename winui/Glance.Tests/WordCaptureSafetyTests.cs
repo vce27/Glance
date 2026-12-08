@@ -46,7 +46,7 @@ public class WordCaptureSafetyTests
         Assert.DoesNotContain("OpenClipboard", body, StringComparison.Ordinal);
         Assert.DoesNotContain("keybd_event", body, StringComparison.Ordinal);
         Assert.DoesNotContain("SelectionClipboard", body, StringComparison.Ordinal);
-        Assert.Contains("PostThreadMessage", body, StringComparison.Ordinal);
+        Assert.Contains("_pump.Post", body, StringComparison.Ordinal);
         Assert.Contains("WmAppCapture", body, StringComparison.Ordinal);
     }
 
@@ -56,11 +56,12 @@ public class WordCaptureSafetyTests
         var src = ServiceSource();
         Assert.Contains("glance-word-capture-work", src, StringComparison.Ordinal);
         Assert.Contains("_captureBusy", src, StringComparison.Ordinal);
-        var threadMain = MethodBody(src, "void ThreadMain");
-        Assert.Contains("new Thread", threadMain, StringComparison.Ordinal);
-        Assert.Contains("TryCapture", threadMain, StringComparison.Ordinal);
-        Assert.Contains("ApartmentState.STA", threadMain, StringComparison.Ordinal);
-        Assert.Contains("WmAppCapture", threadMain, StringComparison.Ordinal);
+        Assert.Contains("LowLevelHookThread", src, StringComparison.Ordinal);
+        var pump = MethodBody(src, "bool OnPumpMessage");
+        Assert.Contains("new Thread", pump, StringComparison.Ordinal);
+        Assert.Contains("TryCapture", pump, StringComparison.Ordinal);
+        Assert.Contains("ApartmentState.STA", pump, StringComparison.Ordinal);
+        Assert.Contains("WmAppCapture", pump, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -72,8 +73,8 @@ public class WordCaptureSafetyTests
 
         Assert.DoesNotContain("EmptyClipboard(", steal, StringComparison.Ordinal);
         Assert.DoesNotContain("EmptyClipboard(", wm, StringComparison.Ordinal);
-        Assert.Contains("SelectionClipboard", steal, StringComparison.Ordinal);
-        Assert.Contains("SelectionClipboard", wm, StringComparison.Ordinal);
+        Assert.Contains("CanSafelyProbeCopy", steal, StringComparison.Ordinal);
+        Assert.Contains("CanSafelyProbeCopy", wm, StringComparison.Ordinal);
         Assert.Contains("ShouldRestoreAfterSteal", steal, StringComparison.Ordinal);
         Assert.Contains("ShouldRestoreAfterSteal", wm, StringComparison.Ordinal);
     }
@@ -84,10 +85,9 @@ public class WordCaptureSafetyTests
         var src = ServiceSource();
         Assert.Contains("WmAppSyncKbHook", src, StringComparison.Ordinal);
         Assert.Contains("SyncKeyboardHook", src, StringComparison.Ordinal);
-        var threadMain = MethodBody(src, "void ThreadMain");
-        Assert.Matches(
-            new Regex(@"if\s*\(\s*_mode\s*==\s*WordCaptureMode\.DoubleCtrl\s*\)\s*_kbHook\s*="),
-            threadMain);
+        var ensure = MethodBody(src, "void EnsureStarted");
+        Assert.Contains("WordCaptureMode.DoubleCtrl", ensure, StringComparison.Ordinal);
+        Assert.Contains("_kbHook", ensure, StringComparison.Ordinal);
     }
 
     [Fact]

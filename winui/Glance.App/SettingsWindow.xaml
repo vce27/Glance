@@ -76,6 +76,17 @@
                     OnContent="开"
                     Toggled="OnToggle" />
                 <ToggleSwitch
+                    x:Name="DisableWinKeySwitch"
+                    Header="禁用 Win 键"
+                    OffContent="关"
+                    OnContent="开"
+                    Toggled="OnToggle" />
+                <TextBlock
+                    Opacity="0.65"
+                    FontSize="12"
+                    TextWrapping="Wrap"
+                    Text="开启后屏蔽左右 Win 键，避免误触开始菜单（Glance 运行期间生效）" />
+                <ToggleSwitch
                     x:Name="CompareOverlaySwitch"
                     Header="截屏对比图"
                     OffContent="关"

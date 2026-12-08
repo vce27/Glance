@@ -23,20 +23,15 @@ public sealed class DictLookup
 /// <summary>Best-effort dict lookup via Youdao JSON (phonetic + senses).</summary>
 public sealed class YoudaoDictClient
 {
-    private static readonly HttpClient Http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(6),
-        DefaultRequestHeaders =
-        {
-            { "User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Glance" },
-            { "Referer", "https://dict.youdao.com/" },
-        },
-    };
+    private readonly ProxiedHttp _http = new();
 
     private static readonly Regex WordLike = new(@"^[\p{L}\p{M}\p{N}'’.\-]+$", RegexOptions.Compiled);
     private static readonly Regex BracketLabel = new(@"\[(.+?)\]", RegexOptions.Compiled);
 
-    public async Task<DictLookup?> LookupAsync(string text, CancellationToken ct = default)
+    public async Task<DictLookup?> LookupAsync(
+        string text,
+        TranslatorSettings? settings = null,
+        CancellationToken ct = default)
     {
         text = text.Trim();
         if (text.Length is 0 or > 40) return null;
@@ -50,7 +45,18 @@ public sealed class YoudaoDictClient
             ? "https://dict.youdao.com/jsonapi?q=" + Uri.EscapeDataString(text)
             : "https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4&q=" + Uri.EscapeDataString(text);
 
-        using var resp = await Http.GetAsync(url, ct);
+        settings ??= new TranslatorSettings();
+        var http = _http.Get(settings, configure: c =>
+        {
+            c.Timeout = TimeSpan.FromSeconds(6);
+            if (!c.DefaultRequestHeaders.UserAgent.Any())
+                c.DefaultRequestHeaders.TryAddWithoutValidation(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Glance");
+            if (!c.DefaultRequestHeaders.Contains("Referer"))
+                c.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://dict.youdao.com/");
+        });
+        using var resp = await http.GetAsync(url, ct);
         if (!resp.IsSuccessStatusCode) return null;
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);

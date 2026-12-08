@@ -182,7 +182,8 @@ public sealed partial class WordCaptureWindow : Window
     {
         try
         {
-            var hit = await AppServices.Current.Dict.LookupAsync(text);
+            var hit = await AppServices.Current.Dict.LookupAsync(
+                text, AppServices.Current.Store.LoadSettings());
             if (seq != _lookupSeq) return;
             ApplyHit(hit, seq);
         }

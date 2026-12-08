@@ -390,23 +390,8 @@ public sealed partial class MainPage : Page
         if (outcome.Kind != UpdateCheckKind.UpdateAvailable)
             return;
 
-        _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}，正在后台下载…");
-        _services.Updates.StateChanged += OnUpdateDownloadState;
-    }
-
-    private void OnUpdateDownloadState()
-    {
-        var u = _services.Updates;
-        if (u.IsDownloadReady)
-        {
-            _services.Updates.StateChanged -= OnUpdateDownloadState;
-            _services.ReportStatus($"新版本 v{u.LastCheck?.RemoteVersion} 已下载，打开设置点「安装并重启」");
-        }
-        else if (!string.IsNullOrWhiteSpace(u.DownloadError))
-        {
-            _services.Updates.StateChanged -= OnUpdateDownloadState;
-            _services.ReportStatus($"更新下载失败，可在设置里手动下载安装包");
-        }
+        // Check-only on startup — download starts from Settings when the user installs.
+        _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}，打开设置安装");
     }
 
     private async void OnCaptureClick(object sender, RoutedEventArgs e)
@@ -635,7 +620,7 @@ public sealed partial class MainPage : Page
             {
                 try
                 {
-                    var dict = await _services.Dict.LookupAsync(result.TranslatedText);
+                    var dict = await _services.Dict.LookupAsync(result.TranslatedText, _settings);
                     if (seq != _translateSeq) return;
                     pinyin = dict?.Phonetic?.Trim() ?? "";
                 }
@@ -658,7 +643,7 @@ public sealed partial class MainPage : Page
         var seq = ++_phoneticSeq;
         try
         {
-            var hit = await _services.Dict.LookupAsync(text);
+            var hit = await _services.Dict.LookupAsync(text, _settings);
             if (seq != _phoneticSeq || translateSeq != _translateSeq) return;
             ApplyDict(hit);
         }
