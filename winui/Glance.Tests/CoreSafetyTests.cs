@@ -115,4 +115,22 @@ public class CoreSafetyTests
             "public async Task<UpdateCheckOutcome> CheckAsync");
         Assert.DoesNotContain("StartBackgroundDownload", body, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Update_uses_multi_thread_range_downloader()
+    {
+        var src = TestSource.Fixture("AppUpdateService.cs");
+        Assert.Contains("MultiThreadFileDownloader", src, StringComparison.Ordinal);
+        Assert.Contains("downloader:", src, StringComparison.Ordinal);
+
+        var dlPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "MultiThreadFileDownloader.cs");
+        if (!File.Exists(dlPath))
+            dlPath = Path.GetFullPath(Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "Glance.App", "MultiThreadFileDownloader.cs"));
+        Assert.True(File.Exists(dlPath), dlPath);
+        var dl = File.ReadAllText(dlPath);
+        Assert.Contains("RangeHeaderValue", dl, StringComparison.Ordinal);
+        Assert.Contains("TryDownloadParallelAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("base.DownloadFile", dl, StringComparison.Ordinal);
+    }
 }

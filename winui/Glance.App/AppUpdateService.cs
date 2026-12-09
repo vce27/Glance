@@ -23,9 +23,11 @@ public sealed class AppUpdateService
 
     public AppUpdateService(string? localSourceOverride = null)
     {
+        // Large nupkg (~100MB): parallel Range download; falls back to single-stream.
+        IFileDownloader downloader = new MultiThreadFileDownloader(parts: 8);
         IUpdateSource source = !string.IsNullOrWhiteSpace(localSourceOverride)
             ? new SimpleFileSource(new DirectoryInfo(localSourceOverride))
-            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false);
+            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false, downloader: downloader);
         _mgr = new UpdateManager(source);
     }
 
