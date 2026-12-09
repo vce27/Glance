@@ -1,4 +1,3 @@
-using System.Drawing;
 using System.Text.RegularExpressions;
 using Glance.Capture;
 using Xunit;
@@ -10,35 +9,39 @@ namespace Glance.Tests;
 /// </summary>
 public class CaptureSafetyTests
 {
-    private static string Fixture(string name)
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
-        if (!File.Exists(path))
-            throw new FileNotFoundException($"fixture missing: {name}", path);
-        return File.ReadAllText(path);
-    }
-
     [Fact]
     public void Mostly_blank_bitmap_is_detected()
     {
-        using var white = new Bitmap(64, 64);
-        using (var g = Graphics.FromImage(white))
-            g.Clear(Color.White);
-        Assert.True(CaptureOverlayForm.LooksMostlyBlank(white));
+        using var white = LayoutImageFixtures.Solid(System.Drawing.Color.White);
+        Assert.True(LayoutImageHeuristics.LooksMostlyBlank(white));
+        Assert.True(LayoutImageHeuristics.ShouldSkip(white));
 
-        using var ink = new Bitmap(64, 64);
-        using (var g = Graphics.FromImage(ink))
-        {
-            g.Clear(Color.White);
-            g.FillRectangle(Brushes.Black, 8, 8, 40, 40);
-        }
-        Assert.False(CaptureOverlayForm.LooksMostlyBlank(ink));
+        using var ink = LayoutImageFixtures.WhiteWithInkBlock();
+        Assert.False(LayoutImageHeuristics.LooksMostlyBlank(ink));
+        Assert.False(LayoutImageHeuristics.ShouldSkip(ink));
+    }
+
+    [Fact]
+    public void Empty_inpaint_bars_on_dark_ui_are_detected()
+    {
+        using var bmp = LayoutImageFixtures.EmptyInpaint();
+        Assert.False(LayoutImageHeuristics.LooksMostlyBlank(bmp));
+        Assert.True(LayoutImageHeuristics.LooksLikeEmptyInpaint(bmp));
+        Assert.True(LayoutImageHeuristics.ShouldSkip(bmp));
+    }
+
+    [Fact]
+    public void Real_diagram_with_ink_is_not_skipped()
+    {
+        using var bmp = LayoutImageFixtures.DiagramWithInk();
+        Assert.False(LayoutImageHeuristics.LooksLikeEmptyInpaint(bmp));
+        Assert.False(LayoutImageHeuristics.ShouldSkip(bmp));
     }
 
     [Fact]
     public void Compare_off_must_keep_original_under_veil()
     {
-        var body = MethodBody(Fixture("CaptureOverlayForm.cs"), "void DrawTranslationInSelection");
+        var body = TestSource.MethodBody(TestSource.Fixture("CaptureOverlayForm.cs"), "void DrawTranslationInSelection");
         Assert.Contains("DrawImage(_screen", body, StringComparison.Ordinal);
         Assert.Contains("FromArgb(210", body, StringComparison.Ordinal);
         Assert.DoesNotContain("FillPath(_cardFill", body, StringComparison.Ordinal);
@@ -46,20 +49,35 @@ public class CaptureSafetyTests
     }
 
     [Fact]
+    public void Compare_off_with_text_must_prefer_plain_over_region_chips()
+    {
+        var src = TestSource.Fixture("CaptureOverlayForm.cs");
+        var body = TestSource.MethodBody(
+            src,
+            "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection)");
+        Assert.Contains("DrawPlainTranslation", body, StringComparison.Ordinal);
+        Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
+        Assert.Contains("!fillSelection", body, StringComparison.Ordinal);
+        Assert.Contains("TryDrawRegionTexts", body, StringComparison.Ordinal);
+        // Explicit flag — do not infer fillSelection from Rectangle equality.
+        Assert.Contains("fillSelection: true", src, StringComparison.Ordinal);
+        Assert.Contains("fillSelection: false", src, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Blank_layout_images_must_not_drive_card_height()
     {
-        var body = MethodBody(Fixture("CaptureOverlayForm.cs"), "int MeasureTranslationHeight");
-        Assert.Contains("LooksMostlyBlank", body, StringComparison.Ordinal);
+        var body = TestSource.MethodBody(TestSource.Fixture("CaptureOverlayForm.cs"), "int MeasureTranslationHeight");
+        Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
         Assert.Contains("_targetText", body, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ApplyToMain_must_not_force_show_hidden_main_window()
     {
-        var src = Fixture("AppServices.cs");
-        var body = MethodBody(src, "Task<CaptureSessionResult> BeginCaptureAsync");
+        var src = TestSource.Fixture("AppServices.cs");
+        var body = TestSource.MethodBody(src, "Task<CaptureSessionResult> BeginCaptureAsync");
         Assert.Contains("showMainAfter = wasShown", body, StringComparison.Ordinal);
-        // Must not assign showMainAfter = true on ApplyToMain (old bug).
         Assert.False(Regex.IsMatch(
             body,
             @"ApplyToMain[\s\S]{0,400}?showMainAfter\s*=\s*true",
@@ -69,28 +87,9 @@ public class CaptureSafetyTests
     [Fact]
     public void Win_key_block_is_wired()
     {
-        var src = Fixture("AppServices.cs");
+        var src = TestSource.Fixture("AppServices.cs");
         Assert.Contains("WinKeyBlockService", src, StringComparison.Ordinal);
         Assert.Contains("ApplyWinKeyBlock", src, StringComparison.Ordinal);
         Assert.Contains("DisableWinKey", src, StringComparison.Ordinal);
-    }
-
-    private static string MethodBody(string source, string signatureNeedle)
-    {
-        var start = source.IndexOf(signatureNeedle, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"signature '{signatureNeedle}' not found");
-        var brace = source.IndexOf('{', start);
-        Assert.True(brace > 0);
-        var depth = 0;
-        for (var i = brace; i < source.Length; i++)
-        {
-            if (source[i] == '{') depth++;
-            else if (source[i] == '}')
-            {
-                depth--;
-                if (depth == 0) return source[brace..(i + 1)];
-            }
-        }
-        throw new InvalidOperationException($"unbalanced braces after {signatureNeedle}");
     }
 }

@@ -162,6 +162,20 @@ public sealed class CaptureOverlayForm : Form
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>Test hook: set the capture selection without mouse input.</summary>
+    internal void SetSelectionForTests(Rectangle selection)
+        => _selection = selection;
+
+    /// <summary>Test hook: paint the current overlay into a bitmap (STA).</summary>
+    internal Bitmap RenderToBitmapForTests()
+    {
+        if (!IsHandleCreated)
+            CreateControl();
+        var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height));
+        DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+        return bmp;
+    }
+
     public void ShowTranslatedResult(byte[]? jpegBytes, IReadOnlyList<TranslationPair>? pairs = null)
     {
         var list = pairs?.Where(p => !string.IsNullOrWhiteSpace(p.Source) || !string.IsNullOrWhiteSpace(p.Target)).ToList()
@@ -276,7 +290,7 @@ public sealed class CaptureOverlayForm : Form
                     g.FillPath(_cardFill, path);
                     g.DrawPath(_cardBorder, path);
                 }
-                DrawLaidOutTranslation(g, _translationCard);
+                DrawLaidOutTranslation(g, _translationCard, fillSelection: false);
             }
         }
         else
@@ -298,70 +312,47 @@ public sealed class CaptureOverlayForm : Form
         using var veil = new SolidBrush(Color.FromArgb(210, 252, 252, 252));
         using (var path = RoundedRect(_selection, Math.Min(CardRadius, Math.Min(_selection.Width, _selection.Height) / 4)))
             g.FillPath(veil, path);
-        DrawLaidOutTranslation(g, _selection);
+        DrawLaidOutTranslation(g, _selection, fillSelection: true);
     }
 
     /// <summary>
     /// Prefer Youdao's layout image for diagrams; thin / text-only selections use plain text.
-    /// Skip blank/white layout images — those used to wash the selection white.
+    /// Skip blank/empty-inpaint layout images — those showed as empty white bars when对比 is off.
     /// </summary>
-    private void DrawLaidOutTranslation(Graphics g, Rectangle dest)
+    private void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection)
     {
         var thin = dest.Height <= 48;
         var hasText = !string.IsNullOrWhiteSpace(_targetText);
+        // Compare-off paints into the selection; never cover that with empty white chips/bars.
+        var skipImage = _resultImage is null || LayoutImageHeuristics.ShouldSkip(_resultImage);
         var canStretchImage = _resultImage is not null
             && !thin
             && _resultImage.Height > 0
             && dest.Height >= _resultImage.Height * 0.45
-            && !LooksMostlyBlank(_resultImage);
-
-        // Prefer readable text when we have it; only stretch image for diagram-like replies.
-        if (canStretchImage && !hasText)
-        {
-            var old = g.InterpolationMode;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SetClip(dest, CombineMode.Replace);
-            g.DrawImage(_resultImage!, dest, new Rectangle(0, 0, _resultImage!.Width, _resultImage.Height), GraphicsUnit.Pixel);
-            g.ResetClip();
-            g.InterpolationMode = old;
-            return;
-        }
-
-        // Region boxes look tidy for multi-block diagrams; single-line OCR looks messy — use plain text.
-        var regionCount = _pairs.Count(p => p.Bounds is not null && !string.IsNullOrWhiteSpace(p.Target));
-        if (!thin && regionCount >= 2 && TryDrawRegionTexts(g, dest))
-            return;
+            && !skipImage;
 
         if (hasText)
-            DrawPlainTranslation(g, dest, thin);
-        else if (canStretchImage)
         {
-            var old = g.InterpolationMode;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SetClip(dest, CombineMode.Replace);
-            g.DrawImage(_resultImage!, dest, new Rectangle(0, 0, _resultImage!.Width, _resultImage.Height), GraphicsUnit.Pixel);
-            g.ResetClip();
-            g.InterpolationMode = old;
+            // Region chips only on the compare card, and only when the layout image looks real.
+            var regionCount = _pairs.Count(p => p.Bounds is not null && !string.IsNullOrWhiteSpace(p.Target));
+            if (!fillSelection && !thin && !skipImage && regionCount >= 2 && TryDrawRegionTexts(g, dest))
+                return;
+            DrawPlainTranslation(g, dest, thin);
+            return;
         }
+
+        if (canStretchImage)
+            DrawLayoutImage(g, dest);
     }
 
-    /// <summary>Youdao sometimes returns a near-white layout JPEG; stretching it looks like a whiteout.</summary>
-    internal static bool LooksMostlyBlank(Bitmap bmp)
+    private void DrawLayoutImage(Graphics g, Rectangle dest)
     {
-        if (bmp.Width < 2 || bmp.Height < 2) return true;
-        var nearWhite = 0;
-        var samples = 0;
-        const int stepX = 8;
-        const int stepY = 8;
-        for (var y = 0; y < bmp.Height; y += Math.Max(1, bmp.Height / stepY))
-        for (var x = 0; x < bmp.Width; x += Math.Max(1, bmp.Width / stepX))
-        {
-            var c = bmp.GetPixel(x, y);
-            samples++;
-            if (c.A < 20 || (c.R >= 245 && c.G >= 245 && c.B >= 245))
-                nearWhite++;
-        }
-        return samples > 0 && nearWhite * 10 >= samples * 9;
+        var old = g.InterpolationMode;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.SetClip(dest, CombineMode.Replace);
+        g.DrawImage(_resultImage!, dest, new Rectangle(0, 0, _resultImage!.Width, _resultImage.Height), GraphicsUnit.Pixel);
+        g.ResetClip();
+        g.InterpolationMode = old;
     }
 
     private void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin)
@@ -458,7 +449,7 @@ public sealed class CaptureOverlayForm : Form
         }
 
         if (_resultImage is not null && !_selection.IsEmpty && _resultImage.Width > 0
-            && !LooksMostlyBlank(_resultImage))
+            && !LayoutImageHeuristics.ShouldSkip(_resultImage))
         {
             var h = (int)Math.Round(_selection.Width * (double)_resultImage.Height / _resultImage.Width);
             var cap = Math.Max(72, Math.Min(280, (int)(_selection.Height * 1.4)));

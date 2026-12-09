@@ -10,37 +10,12 @@ namespace Glance.Tests;
 /// </summary>
 public class WordCaptureSafetyTests
 {
-    private static string ServiceSource()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "WordCaptureService.cs");
-        if (!File.Exists(path))
-            throw new FileNotFoundException("WordCaptureService.cs fixture missing from test output.", path);
-        return File.ReadAllText(path);
-    }
-
-    private static string MethodBody(string source, string signatureNeedle)
-    {
-        var start = source.IndexOf(signatureNeedle, StringComparison.Ordinal);
-        Assert.True(start >= 0, $"signature '{signatureNeedle}' not found");
-        var brace = source.IndexOf('{', start);
-        Assert.True(brace > 0);
-        var depth = 0;
-        for (var i = brace; i < source.Length; i++)
-        {
-            if (source[i] == '{') depth++;
-            else if (source[i] == '}')
-            {
-                depth--;
-                if (depth == 0) return source[brace..(i + 1)];
-            }
-        }
-        throw new InvalidOperationException($"unbalanced braces after {signatureNeedle}");
-    }
+    private static string ServiceSource() => TestSource.Fixture("WordCaptureService.cs");
 
     [Fact]
     public void HookCallback_must_not_sleep_or_touch_clipboard()
     {
-        var body = MethodBody(ServiceSource(), "IntPtr HookCallback");
+        var body = TestSource.MethodBody(ServiceSource(), "IntPtr HookCallback");
         Assert.DoesNotContain("Thread.Sleep", body, StringComparison.Ordinal);
         Assert.DoesNotContain("EmptyClipboard(", body, StringComparison.Ordinal);
         Assert.DoesNotContain("OpenClipboard", body, StringComparison.Ordinal);
@@ -57,7 +32,7 @@ public class WordCaptureSafetyTests
         Assert.Contains("glance-word-capture-work", src, StringComparison.Ordinal);
         Assert.Contains("_captureBusy", src, StringComparison.Ordinal);
         Assert.Contains("LowLevelHookThread", src, StringComparison.Ordinal);
-        var pump = MethodBody(src, "bool OnPumpMessage");
+        var pump = TestSource.MethodBody(src, "bool OnPumpMessage");
         Assert.Contains("new Thread", pump, StringComparison.Ordinal);
         Assert.Contains("TryCapture", pump, StringComparison.Ordinal);
         Assert.Contains("ApartmentState.STA", pump, StringComparison.Ordinal);
@@ -68,8 +43,8 @@ public class WordCaptureSafetyTests
     public void Steal_and_WmCopy_must_not_empty_clipboard_before_probe()
     {
         var src = ServiceSource();
-        var steal = MethodBody(src, "string? StealSelectionText");
-        var wm = MethodBody(src, "string? TryCopyViaWmCopy");
+        var steal = TestSource.MethodBody(src, "string? StealSelectionText");
+        var wm = TestSource.MethodBody(src, "string? TryCopyViaWmCopy");
 
         Assert.DoesNotContain("EmptyClipboard(", steal, StringComparison.Ordinal);
         Assert.DoesNotContain("EmptyClipboard(", wm, StringComparison.Ordinal);
@@ -85,7 +60,7 @@ public class WordCaptureSafetyTests
         var src = ServiceSource();
         Assert.Contains("WmAppSyncKbHook", src, StringComparison.Ordinal);
         Assert.Contains("SyncKeyboardHook", src, StringComparison.Ordinal);
-        var ensure = MethodBody(src, "void EnsureStarted");
+        var ensure = TestSource.MethodBody(src, "void EnsureStarted");
         Assert.Contains("WordCaptureMode.DoubleCtrl", ensure, StringComparison.Ordinal);
         Assert.Contains("_kbHook", ensure, StringComparison.Ordinal);
     }
@@ -110,7 +85,7 @@ public class WordCaptureSafetyTests
     {
         Skip.If(!ProbeClipboardWritable(), "clipboard locked by another process (e.g. GameViewer)");
 
-        RunSta(() =>
+        TestSource.RunSta(() =>
         {
             const string marker = "glance-clipboard-regression-keep-me";
             Assert.True(SelectionClipboard.TryRestoreUnicodeText(marker), "setup: could not set clipboard");
@@ -129,7 +104,7 @@ public class WordCaptureSafetyTests
     {
         Skip.If(!ProbeClipboardWritable(), "clipboard locked by another process (e.g. GameViewer)");
 
-        RunSta(() =>
+        TestSource.RunSta(() =>
         {
             const string original = "glance-restore-roundtrip-原";
             Assert.True(SelectionClipboard.TryRestoreUnicodeText(original), "setup original");
@@ -146,22 +121,7 @@ public class WordCaptureSafetyTests
     private static bool ProbeClipboardWritable()
     {
         var ok = false;
-        RunSta(() => ok = SelectionClipboard.TryRestoreUnicodeText("glance-clipboard-probe-" + Guid.NewGuid().ToString("N")));
+        TestSource.RunSta(() => ok = SelectionClipboard.TryRestoreUnicodeText("glance-clipboard-probe-" + Guid.NewGuid().ToString("N")));
         return ok;
-    }
-
-    private static void RunSta(Action action)
-    {
-        Exception? error = null;
-        var thread = new Thread(() =>
-        {
-            try { action(); }
-            catch (Exception ex) { error = ex; }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join(TimeSpan.FromSeconds(20));
-        if (thread.IsAlive) throw new TimeoutException("STA clipboard test timed out");
-        if (error is not null) throw error;
     }
 }

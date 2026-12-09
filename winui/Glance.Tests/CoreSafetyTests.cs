@@ -110,28 +110,9 @@ public class CoreSafetyTests
     [Fact]
     public void Update_check_must_not_auto_download()
     {
-        var path = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "Glance.App", "AppUpdateService.cs"));
-        Assert.True(File.Exists(path), path);
-        var src = File.ReadAllText(path);
-        var start = src.IndexOf("public async Task<UpdateCheckOutcome> CheckAsync", StringComparison.Ordinal);
-        Assert.True(start >= 0);
-        var brace = src.IndexOf('{', start);
-        var depth = 0;
-        string body = "";
-        for (var i = brace; i < src.Length; i++)
-        {
-            if (src[i] == '{') depth++;
-            else if (src[i] == '}')
-            {
-                depth--;
-                if (depth == 0)
-                {
-                    body = src[brace..(i + 1)];
-                    break;
-                }
-            }
-        }
+        var body = TestSource.MethodBody(
+            TestSource.Fixture("AppUpdateService.cs"),
+            "public async Task<UpdateCheckOutcome> CheckAsync");
         Assert.DoesNotContain("StartBackgroundDownload", body, StringComparison.Ordinal);
     }
 }
