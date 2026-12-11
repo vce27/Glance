@@ -626,8 +626,6 @@ public sealed partial class MainPage : Page
         SetSidePinyin(InputPinyinText, "");
         DictSenseList.ItemsSource = null;
         DictSenseList.Visibility = Visibility.Collapsed;
-        DictAltList.Children.Clear();
-        DictAltBlock.Visibility = Visibility.Collapsed;
         DictPanel.Visibility = Visibility.Collapsed;
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();
@@ -660,6 +658,7 @@ public sealed partial class MainPage : Page
                 : Visibility.Visible;
         }
 
+        // 有道同款：词性 + 词头/多义；网络释义并入列表，避免只剩一颗「rainbow」芯片。
         var senses = hit.Senses
             .Select(s => new DictSenseRow
             {
@@ -667,42 +666,31 @@ public sealed partial class MainPage : Page
                 Meaning = s.Meaning,
             })
             .ToList();
+        if (hit.Alternatives.Count > 0)
+        {
+            var altText = string.Join(" / ", hit.Alternatives.Take(5));
+            // Skip if the only alt duplicates the first sense headword.
+            var first = hit.Senses.FirstOrDefault()?.Meaning ?? "";
+            var dupOnly = hit.Alternatives.Count == 1 &&
+                          first.StartsWith(hit.Alternatives[0], StringComparison.OrdinalIgnoreCase);
+            if (!dupOnly)
+                senses.Add(new DictSenseRow { Pos = "网络", Meaning = altText });
+        }
+
         DictSenseList.ItemsSource = senses;
         DictSenseList.Visibility = senses.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        // Prefer short POS glosses (Bing-style); only show alt chips when there are no senses.
-        DictAltList.Children.Clear();
-        var showAlts = senses.Count == 0 && hit.Alternatives.Count > 0;
-        if (showAlts)
-        {
-            foreach (var alt in hit.Alternatives.Take(5))
-            {
-                var btn = new Button
-                {
-                    Content = alt,
-                    Tag = alt,
-                    Padding = new Thickness(8, 2, 8, 2),
-                    MinHeight = 0,
-                    FontSize = 12,
-                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-                    BorderThickness = new Thickness(0),
-                    Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"],
-                };
-                btn.Click += OnDictAltClick;
-                DictAltList.Children.Add(btn);
-            }
-        }
-
-        DictAltTitle.Text = string.IsNullOrWhiteSpace(input) ? "其他表达" : $"其他表达  {input}";
-        DictAltBlock.Visibility = showAlts ? Visibility.Visible : Visibility.Collapsed;
-
-        DictPanel.Visibility = senses.Count > 0 || showAlts
+        DictPanel.Visibility = senses.Count > 0
             || (!inputIsHan && !string.IsNullOrWhiteSpace(_phonetic))
             ? Visibility.Visible
             : Visibility.Collapsed;
 
         if (AppServices.Current.MainWindow is MainWindow win)
+        {
             win.SnapToContent();
+            // Second pass after ItemsControl realizes rows (同划词 SnapHeight).
+            DispatcherQueue.TryEnqueue(() => win.SnapToContent());
+        }
     }
 
     private void ApplyOutputPinyin(string translated, string transliteration)
@@ -725,14 +713,4 @@ public sealed partial class MainPage : Page
 
     private static bool LooksChinese(string? text) => TextScript.LooksChinese(text); // used for pinyin UI hints
 
-    private void OnDictAltClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not FrameworkElement { Tag: string alt } || string.IsNullOrWhiteSpace(alt))
-            return;
-        OutputBox.Text = alt;
-        if (LooksChinese(alt) && !string.IsNullOrWhiteSpace(_phonetic) && !LooksChinese(InputBox.Text))
-            SetSidePinyin(OutputPinyinText, _phonetic);
-        else if (!LooksChinese(alt))
-            SetSidePinyin(OutputPinyinText, "");
-    }
 }

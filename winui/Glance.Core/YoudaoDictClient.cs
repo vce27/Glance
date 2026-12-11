@@ -60,8 +60,12 @@ public sealed class YoudaoDictClient
         if (!resp.IsSuccessStatusCode) return null;
         await using var stream = await resp.Content.ReadAsStreamAsync(ct);
         using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
-        var root = doc.RootElement;
+        return ParseRoot(doc.RootElement, text);
+    }
 
+    /// <summary>Parse a Youdao jsonapi payload (unit-testable without network).</summary>
+    public static DictLookup? ParseRoot(JsonElement root, string text)
+    {
         string? us = null, uk = null, phone = null, head = text;
         var senses = new List<DictSense>();
         var alts = new List<string>();
@@ -151,8 +155,8 @@ public sealed class YoudaoDictClient
     }
 
     /// <summary>
-    /// CE shape: word.trs[].tr[].l.i = ["[试验] ", { "#text": "test" }], l.#tran = long gloss.
-    /// Popup prefers English headwords (like 有道划词).
+    /// CE (汉英) shape — matches 有道「简明」:
+    /// word.trs[].tr[].l.pos = "n.", l.i = [label?, { "#text": "rainbow" }], l.#tran = Chinese glosses.
     /// </summary>
     private static void CollectCeSenses(JsonElement word, List<DictSense> senses, List<string> alts)
     {
@@ -173,6 +177,7 @@ public sealed class YoudaoDictClient
             foreach (var tr in trArr.EnumerateArray())
             {
                 if (!tr.TryGetProperty("l", out var l)) continue;
+                var pos = (Str(l, "pos") ?? "").Trim();
                 var label = "";
                 var texts = new List<string>();
                 if (l.TryGetProperty("i", out var parts) && parts.ValueKind == JsonValueKind.Array)
@@ -184,6 +189,9 @@ public sealed class YoudaoDictClient
                             var s = part.GetString() ?? "";
                             var m = BracketLabel.Match(s);
                             if (m.Success) label = m.Groups[1].Value.Trim();
+                            else if (!string.IsNullOrWhiteSpace(s) && s.Trim() is { Length: > 0 and < 40 } raw
+                                     && raw.IndexOfAny(['[', ']']) < 0)
+                                texts.Add(raw.Trim().TrimEnd(':', '：'));
                         }
                         else if (part.ValueKind == JsonValueKind.Object)
                         {
@@ -194,17 +202,29 @@ public sealed class YoudaoDictClient
                     }
                 }
 
+                var gloss = Str(l, "#tran") ?? Str(l, "tran");
+                if (!string.IsNullOrWhiteSpace(gloss))
+                    gloss = CleanHtml(gloss.Trim());
+                if (!string.IsNullOrWhiteSpace(gloss) &&
+                    (gloss.Contains("（姓氏）", StringComparison.Ordinal) ||
+                     gloss.StartsWith("【名】", StringComparison.Ordinal)))
+                    gloss = null;
+
+                var posOut = !string.IsNullOrWhiteSpace(pos) ? pos
+                    : !string.IsNullOrWhiteSpace(label) ? label
+                    : "";
+
                 if (texts.Count > 0)
                 {
-                    var meaning = string.Join("；", texts);
-                    senses.Add(new DictSense { Pos = label, Meaning = meaning });
                     foreach (var tx in texts) alts.Add(tx);
+                    // 有道：英文词头 + 中文多义项（#tran），不是只丢一个 rainbow。
+                    var head = string.Join("；", texts);
+                    var meaning = string.IsNullOrWhiteSpace(gloss) ? head : head + "；" + gloss;
+                    senses.Add(new DictSense { Pos = posOut, Meaning = meaning });
                 }
-                else
+                else if (!string.IsNullOrWhiteSpace(gloss))
                 {
-                    var tran = Str(l, "#tran") ?? Str(l, "tran");
-                    if (!string.IsNullOrWhiteSpace(tran))
-                        senses.Add(new DictSense { Pos = label, Meaning = CleanHtml(tran.Trim()) });
+                    senses.Add(new DictSense { Pos = posOut, Meaning = gloss });
                 }
             }
         }

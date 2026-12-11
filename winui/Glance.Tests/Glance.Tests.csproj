@@ -36,5 +36,6 @@
     <None Include="..\Glance.App\WordCaptureWindow.xaml.cs" Link="Fixtures\WordCaptureWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Glance.App\WordbookWindow.xaml.cs" Link="Fixtures\WordbookWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Glance.App\TtsPlayer.cs" Link="Fixtures\TtsPlayer.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\youdao-ce-caihong.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

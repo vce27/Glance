@@ -118,19 +118,20 @@
             </Grid.ColumnDefinitions>
 
             <Border
-                MinHeight="112"
+                MinHeight="96"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8">
                 <Grid Padding="12,10,10,6" RowSpacing="2">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="InputBox"
+                        MinHeight="48"
                         MaxHeight="160"
                         PlaceholderText="输入或粘贴要翻译的文本…"
                         Style="{StaticResource GlancePaneTextBoxStyle}"
@@ -196,21 +197,21 @@
 
             <Border
                 Grid.Column="1"
-                MinHeight="128"
+                MinHeight="96"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8">
                 <Grid Padding="14,12,12,8" RowSpacing="4">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="OutputBox"
                         MaxHeight="220"
-                        MinHeight="88"
+                        MinHeight="48"
                         FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
                         FontSize="17"
                         IsReadOnly="True"
@@ -301,22 +302,12 @@
                                     Opacity="0.9"
                                     Text="{x:Bind Meaning}"
                                     TextWrapping="Wrap"
-                                    MaxLines="2"
+                                    MaxLines="3"
                                     TextTrimming="CharacterEllipsis" />
                             </Grid>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <StackPanel x:Name="DictAltBlock" Spacing="2" Visibility="Collapsed">
-                    <TextBlock
-                        x:Name="DictAltTitle"
-                        FontSize="11"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="其他表达" />
-                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="DictAltList" Orientation="Horizontal" Spacing="4" />
-                    </ScrollViewer>
-                </StackPanel>
             </StackPanel>
         </Border>
 
