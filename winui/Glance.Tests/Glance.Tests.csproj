@@ -31,5 +31,10 @@
     <None Include="..\Glance.Capture\CaptureOverlayForm.cs" Link="Fixtures\CaptureOverlayForm.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Glance.Capture\LayoutImageHeuristics.cs" Link="Fixtures\LayoutImageHeuristics.cs" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Glance.Core\YoudaoClient.cs" Link="Fixtures\YoudaoClient.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Capture\CaptureService.cs" Link="Fixtures\CaptureService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\MainPage.xaml.cs" Link="Fixtures\MainPage.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\WordCaptureWindow.xaml.cs" Link="Fixtures\WordCaptureWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\WordbookWindow.xaml.cs" Link="Fixtures\WordbookWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\TtsPlayer.cs" Link="Fixtures\TtsPlayer.cs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

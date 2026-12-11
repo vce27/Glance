@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
-using Windows.Media.Core;
-using Windows.Media.Playback;
 using Windows.System;
 using WinRT.Interop;
 
@@ -24,7 +22,7 @@ public sealed partial class WordCaptureWindow : Window
     private const int HtCaption = 0x2;
     private const int SwShowNoActivate = 4;
 
-    private readonly MediaPlayer _player = new();
+    private readonly TtsPlayer _tts = new();
     private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(14) };
     private int _lookupSeq;
     private long _shownAtMs;
@@ -72,7 +70,7 @@ public sealed partial class WordCaptureWindow : Window
         RootGrid.KeyDown += OnRootKeyDown;
 
         // Don't hide on Deactivated — clicking 朗读/收藏 often blips activation and
-        // would Pause MediaPlayer mid-play. Dismiss via outside click + auto-hide instead.
+        // would Stop TtsPlayer mid-play. Dismiss via outside click + auto-hide instead.
         _autoHide.Tick += (_, _) =>
         {
             if (!_pinned && !_pointerOverPanel) HideQuiet();
@@ -83,9 +81,7 @@ public sealed partial class WordCaptureWindow : Window
         Closed += (_, _) =>
         {
             AppServices.Current.WordbookChanged -= OnWordbookChanged;
-            _player.Pause();
-            _player.Source = null;
-            _player.Dispose();
+            _tts.Dispose();
         };
     }
 
@@ -463,17 +459,14 @@ public sealed partial class WordCaptureWindow : Window
         catch { StatusText.Text = "无法打开有道词典网页"; }
     }
 
-    private void Speak(string text, int type)
+    private async void Speak(string text, int type)
     {
         text = text.Trim();
         if (text.Length == 0) return;
         try
         {
             RestartAutoHide();
-            _player.Pause();
-            _player.Source = null;
-            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text, type));
-            _player.Play();
+            await _tts.PlayAsync(text, TtsVoiceLang.ResolveLocale("auto", text), youdaoType: type);
         }
         catch (Exception ex)
         {
@@ -540,7 +533,7 @@ public sealed partial class WordCaptureWindow : Window
         _lookupSeq++; // invalidate in-flight lookup
         _autoHide.Stop();
         ResetPin();
-        try { _player.Pause(); } catch { /* ignore */ }
+        try { _tts.Stop(); } catch { /* ignore */ }
         try { AppWindow.Hide(); } catch { /* ignore */ }
     }
 }

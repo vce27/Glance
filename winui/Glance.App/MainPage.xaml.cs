@@ -6,9 +6,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Media.SpeechSynthesis;
 
 namespace Glance.App;
 
@@ -31,7 +28,7 @@ public sealed partial class MainPage : Page
 {
     private static readonly (string Value, string Label)[] Languages =
     [
-        ("auto", "自动检测"),
+        ("auto", "自动检测 · 英汉互译"),
         ("zh-CHS", "中文简体"),
         ("zh-CHT", "中文繁体"),
         ("en", "英语"),
@@ -43,21 +40,6 @@ public sealed partial class MainPage : Page
         ("es", "西班牙语"),
     ];
 
-    private static readonly Dictionary<string, string> TtsLangMap = new()
-    {
-        ["zh-CHS"] = "zh-CN",
-        ["zh-CN"] = "zh-CN",
-        ["zh-CHT"] = "zh-TW",
-        ["zh-TW"] = "zh-TW",
-        ["en"] = "en-US",
-        ["ja"] = "ja-JP",
-        ["ko"] = "ko-KR",
-        ["fr"] = "fr-FR",
-        ["de"] = "de-DE",
-        ["ru"] = "ru-RU",
-        ["es"] = "es-ES",
-    };
-
     private static readonly FontFamily FluentIcons = new("Segoe Fluent Icons");
     private const string GlyphVolume = "\uE767";
     private const string GlyphStop = "\uE71A";
@@ -67,8 +49,7 @@ public sealed partial class MainPage : Page
     private const string GlyphStarFill = "\uE735";
 
     private readonly AppServices _services;
-    private readonly SpeechSynthesizer _synth = new();
-    private readonly MediaPlayer _mediaPlayer = new();
+    private readonly TtsPlayer _tts = new();
     private TranslatorSettings _settings = new();
     private int _translateSeq;
     private DispatcherTimer? _debounce;
@@ -89,7 +70,13 @@ public sealed partial class MainPage : Page
         ApplyTtsIcon(InputTtsButton, playing: false);
         ApplyTtsIcon(OutputTtsButton, playing: false);
         Loaded += OnLoaded;
-        _mediaPlayer.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(ResetTtsButtons);
+        Unloaded += (_, _) => _tts.Dispose();
+        _tts.MediaEnded += () => DispatcherQueue.TryEnqueue(ResetTtsButtons);
+        _tts.MediaFailed += msg => DispatcherQueue.TryEnqueue(() =>
+        {
+            SetStatus("朗读失败: " + (msg ?? "播放错误"));
+            ResetTtsButtons();
+        });
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -239,16 +226,22 @@ public sealed partial class MainPage : Page
         AnimateSwapIcon();
         var from = LangValue(FromLangBox);
         var to = LangValue(ToLangBox);
-        // auto → infer from current input so we don't always collapse to English.
+        if (to == "auto") to = "zh-CHS";
+
+        // 有道同款：源语保持「自动检测」，只翻转偏好目标（中↔英），避免每次丢掉 auto。
         if (from == "auto")
         {
-            var sample = InputBox.Text?.Trim() ?? "";
-            from = LooksChinese(sample) ? "zh-CHS" : "en";
+            SelectLang(FromLangBox, "auto");
+            if (LangResolve.IsZhFamily(to)) SelectLang(ToLangBox, "en");
+            else if (LangResolve.IsEn(to)) SelectLang(ToLangBox, "zh-CHS");
+            else SelectLang(ToLangBox, to);
         }
-        // Target list has no auto — if somehow swapped into From, keep a real code.
-        if (to == "auto") to = "zh-CHS";
-        SelectLang(FromLangBox, to);
-        SelectLang(ToLangBox, from == "auto" ? "en" : from);
+        else
+        {
+            SelectLang(FromLangBox, to);
+            SelectLang(ToLangBox, from);
+        }
+
         _suppressInputTranslate = true;
         (InputBox.Text, OutputBox.Text) = (OutputBox.Text, InputBox.Text);
         _suppressInputTranslate = false;
@@ -467,22 +460,8 @@ public sealed partial class MainPage : Page
 
         try
         {
-            // Short phrases: Youdao dictvoice (same as 有道划词). Long text: local SAPI.
-            if (text.Length <= 60)
-            {
-                _mediaPlayer.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(text));
-            }
-            else
-            {
-                var langKey = forOutput ? LangValue(ToLangBox) : LangValue(FromLangBox);
-                if (langKey == "auto") langKey = LooksChinese(text) ? "zh-CHS" : "en";
-                var voiceLang = TtsLangMap.GetValueOrDefault(langKey, "zh-CN");
-                TrySelectVoice(voiceLang);
-                var stream = await _synth.SynthesizeTextToStreamAsync(text);
-                _mediaPlayer.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-            }
-
-            _mediaPlayer.Play();
+            var uiLang = forOutput ? LangValue(ToLangBox) : LangValue(FromLangBox);
+            await _tts.PlayAsync(text, TtsVoiceLang.ResolveLocale(uiLang, text));
             _ttsPlaying = true;
             _ttsActiveButton = button;
             ApplyTtsIcon(InputTtsButton, playing: false);
@@ -496,24 +475,9 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void TrySelectVoice(string voiceLang)
-    {
-        try
-        {
-            var voice = SpeechSynthesizer.AllVoices
-                .FirstOrDefault(v => v.Language.StartsWith(voiceLang, StringComparison.OrdinalIgnoreCase))
-                ?? SpeechSynthesizer.AllVoices
-                    .FirstOrDefault(v => v.Language.StartsWith(voiceLang.Split('-')[0], StringComparison.OrdinalIgnoreCase));
-            if (voice is not null)
-                _synth.Voice = voice;
-        }
-        catch { /* keep default */ }
-    }
-
     private void StopTts()
     {
-        _mediaPlayer.Pause();
-        _mediaPlayer.Source = null;
+        _tts.Stop();
         ResetTtsButtons();
     }
 
@@ -759,7 +723,7 @@ public sealed partial class MainPage : Page
         box.Visibility = string.IsNullOrWhiteSpace(box.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private static bool LooksChinese(string? text) => TextScript.LooksChinese(text);
+    private static bool LooksChinese(string? text) => TextScript.LooksChinese(text); // used for pinyin UI hints
 
     private void OnDictAltClick(object sender, RoutedEventArgs e)
     {

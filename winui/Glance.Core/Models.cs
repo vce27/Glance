@@ -30,7 +30,9 @@ public sealed class LlmConfig
 
 public sealed class TranslatorSettings
 {
+    /// <summary>Source language. 「auto」= Youdao-style 英汉互译 detect (flip EN↔ZH).</summary>
     public string FromLang { get; set; } = "auto";
+    /// <summary>Preferred target when FromLang is auto; EN/ZH pair flips if it matches the source.</summary>
     public string ToLang { get; set; } = "zh-CHS";
     public bool Autostart { get; set; }
     public string Hotkey { get; set; } = "Ctrl+Shift+X";

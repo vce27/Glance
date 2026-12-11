@@ -287,9 +287,10 @@ public sealed class AppServices
         {
             var png = MonitorCapture.CaptureRegionPng(x0, y0, x1, y1);
             var settings = Store.LoadSettings();
+            var (from, to) = LangResolve.ResolveForImage(settings.FromLang, settings.ToLang);
             var resp = await Youdao.TranslateImageAsync(
                 png, "word.png", "image/png",
-                settings.FromLang, settings.ToLang, settings);
+                from, to, settings);
             var parts = resp.Pairs
                 .Select(p => (p.Source ?? "").Trim())
                 .Where(s => s.Length > 0);
@@ -380,9 +381,13 @@ public sealed class AppServices
 
     public Task<TextTranslationResult> TranslateTextAsync(
         string text, string from, string to, TranslatorSettings settings, CancellationToken ct = default)
-        => settings.TextTranslateEngine == TextTranslateEngine.Llm
+    {
+        // 有道英汉互译：自动检测时中文↔英文互为对方，免手动切换。
+        (from, to) = LangResolve.Resolve(from, to, text);
+        return settings.TextTranslateEngine == TextTranslateEngine.Llm
             ? _llmTranslate.TranslateAsync(text, from, to, settings, ct)
             : _bingTranslate.TranslateAsync(text, from, to, settings, ct);
+    }
 
     /// <returns>false if any chord failed to register; <paramref name="failed"/> lists labels.</returns>
     public bool TryReregisterHotkeys(TranslatorSettings settings, out List<string> failed)

@@ -216,12 +216,14 @@ public sealed class CaptureService
         CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // 有道英汉互译：自动+中/英时交给服务端 to=auto，避免中文界面翻成中文。
+        var (from, to) = LangResolve.ResolveForImage(settings.FromLang, settings.ToLang);
         var task = _youdao.TranslateImageAsync(
             png,
             "capture.png",
             "image/png",
-            settings.FromLang,
-            settings.ToLang,
+            from,
+            to,
             settings,
             ct: linked.Token);
 

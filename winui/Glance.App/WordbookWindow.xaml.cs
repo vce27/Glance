@@ -1,16 +1,12 @@
 using Glance.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Media.SpeechSynthesis;
 
 namespace Glance.App;
 
 public sealed partial class WordbookWindow : Window
 {
-    private readonly SpeechSynthesizer _synth = new();
-    private readonly MediaPlayer _player = new();
+    private readonly TtsPlayer _tts = new();
 
     public WordbookWindow()
     {
@@ -18,13 +14,7 @@ public sealed partial class WordbookWindow : Window
         SetTitleBar(AppTitleBar);
         ToolWindow.Configure(this, "生词本", 420, 520);
         Activated += (_, _) => Refresh();
-        Closed += (_, _) =>
-        {
-            _player.Pause();
-            _player.Source = null;
-            _synth.Dispose();
-            _player.Dispose();
-        };
+        Closed += (_, _) => _tts.Dispose();
     }
 
     public void Refresh()
@@ -49,21 +39,11 @@ public sealed partial class WordbookWindow : Window
             return;
         try
         {
-            _player.Source = MediaSource.CreateFromUri(YoudaoVoice.UriFor(word));
-            _player.Play();
+            await _tts.PlayAsync(word, TtsVoiceLang.ResolveLocale("auto", word));
         }
         catch (Exception ex)
         {
-            try
-            {
-                var stream = await _synth.SynthesizeTextToStreamAsync(word);
-                _player.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-                _player.Play();
-            }
-            catch
-            {
-                AppServices.Current.ReportStatus("朗读失败: " + ex.Message);
-            }
+            AppServices.Current.ReportStatus("朗读失败: " + ex.Message);
         }
     }
 
