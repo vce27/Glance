@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using Glance.Core;
 using Velopack;
 using Velopack.Sources;
 
@@ -248,25 +249,15 @@ public sealed class AppUpdateService
 
     public static void OpenManualSetupDownload()
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = LatestSetupUrl,
-                UseShellExecute = true,
-            });
-        }
-        catch
+        // Prefer CN mirror for the ~100MB Setup; fall back to GitHub / release page.
+        foreach (var url in GitHubDownloadUrls.Candidates(LatestSetupUrl).Append(LatestReleasePageUrl))
         {
             try
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = LatestReleasePageUrl,
-                    UseShellExecute = true,
-                });
+                Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+                return;
             }
-            catch { /* ignore */ }
+            catch { /* try next */ }
         }
     }
 
