@@ -148,6 +148,134 @@ public class CaptureOverlayRenderTests
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Integration_thin_selection_compare_card_grows_for_full_text()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 480, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+                g.Clear(Color.FromArgb(28, 28, 32));
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 480),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            // 字幕级矮选区：旧逻辑会把卡片高度钳在 ~1.4×选区，译文被省略。
+            overlay.SetSelectionForTests(new Rectangle(80, 80, 280, 28));
+            overlay.ShowTranslatedResult(null,
+            [
+                new TranslationPair
+                {
+                    Source = "Create anything with Claude",
+                    Target = "用 Claude 创造一切。从构思初稿到打磨成品，随时把想法变成现实。",
+                },
+            ]);
+
+            Assert.True(
+                overlay.TranslationCardHeightForTests > 56,
+                $"card should expand beyond thin selection, got {overlay.TranslationCardHeightForTests}");
+            Assert.True(
+                overlay.TranslationCardWidthForTests >= 280,
+                $"card width should be at least selection width, got {overlay.TranslationCardWidthForTests}");
+
+            // 对比开：卡片区域应出现浅色底板像素（非纯暗屏）。
+            using var painted = overlay.RenderToBitmapForTests();
+            var cardTop = 80 + 28 + 10;
+            var light = 0;
+            for (var y = cardTop; y < Math.Min(cardTop + overlay.TranslationCardHeightForTests, 470); y += 3)
+            for (var x = 80; x < 80 + Math.Min(overlay.TranslationCardWidthForTests, 400); x += 3)
+            {
+                var c = painted.GetPixel(x, y);
+                if (c.R > 200 && c.G > 200 && c.B > 200) light++;
+            }
+            Assert.True(light > 40, $"expected light compare-card pixels, got {light}");
+        });
+    }
+
+    [Fact]
+    public void Boundary_very_long_translation_card_caps_by_screen_not_selection()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(800, 600, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+                g.Clear(Color.Black);
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 800, 600),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            overlay.SetSelectionForTests(new Rectangle(40, 40, 200, 24));
+            var longZh = string.Concat(Enumerable.Repeat("这是一段很长的截图译文用于验证卡片高度按屏幕比例封顶而不是被矮选区裁掉。", 8));
+            overlay.ShowTranslatedResult(null, [new TranslationPair { Source = "x", Target = longZh }]);
+
+            Assert.True(overlay.TranslationCardHeightForTests > 100);
+            Assert.True(
+                overlay.TranslationCardHeightForTests <= 600 * 0.48 + 1,
+                $"card exceeded screen cap: {overlay.TranslationCardHeightForTests}");
+        });
+    }
+
+    [Fact]
+    public void Empty_target_text_keeps_minimal_card_height()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(200, 160, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+                g.Clear(Color.DimGray);
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 200, 160),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            overlay.SetSelectionForTests(new Rectangle(20, 20, 120, 40));
+            overlay.ShowTranslatedResult(null, [new TranslationPair { Source = "hi", Target = "   " }]);
+            Assert.True(overlay.TranslationCardHeightForTests <= 56);
+        });
+    }
+
+    [Fact]
+    public void Repeat_thin_selection_card_height_is_stable()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 400, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+                g.Clear(Color.FromArgb(24, 24, 28));
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 400),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            overlay.SetSelectionForTests(new Rectangle(60, 60, 260, 26));
+            var pairs = new List<TranslationPair>
+            {
+                new()
+                {
+                    Source = "Create anything with Claude",
+                    Target = "用 Claude 创造一切，把想法变成现实。",
+                },
+            };
+
+            overlay.ShowTranslatedResult(null, pairs);
+            var h1 = overlay.TranslationCardHeightForTests;
+            var w1 = overlay.TranslationCardWidthForTests;
+            overlay.ShowTranslatedResult(null, pairs);
+            Assert.Equal(h1, overlay.TranslationCardHeightForTests);
+            Assert.Equal(w1, overlay.TranslationCardWidthForTests);
+        });
+    }
+
     private static int CountPureWhite(Bitmap bmp, Rectangle sel)
     {
         var n = 0;

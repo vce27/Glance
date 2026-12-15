@@ -70,6 +70,42 @@ public class CaptureSafetyTests
         var body = TestSource.MethodBody(TestSource.Fixture("CaptureOverlayForm.cs"), "int MeasureTranslationHeight");
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
         Assert.Contains("_targetText", body, StringComparison.Ordinal);
+        // 矮选区不得钳死卡片高度，否则长译文变省略号。
+        Assert.DoesNotContain("_selection.Height * 1.4", body, StringComparison.Ordinal);
+        Assert.Contains("IdealCardWidth", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Plain_translation_uses_word_wrap_not_line_ellipsis_loop()
+    {
+        var body = TestSource.MethodBody(
+            TestSource.Fixture("CaptureOverlayForm.cs"),
+            "void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin)");
+        Assert.Contains("TextRenderer.DrawText", body, StringComparison.Ordinal);
+        Assert.Contains("WordBreak", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("EllipsisWord", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Capture_translate_mode_polishes_with_main_window_engine()
+    {
+        var src = TestSource.Fixture("CaptureService.cs");
+        Assert.Contains("polishTargets: mode == CaptureMode.Translate", src, StringComparison.Ordinal);
+        Assert.Contains("CaptureTranslationPolish", src, StringComparison.Ordinal);
+        Assert.Contains("润色译文", src, StringComparison.Ordinal);
+        Assert.Contains("LangResolve.Resolve(", src, StringComparison.Ordinal);
+        Assert.Contains("TextTranslateEngine.Llm", src, StringComparison.Ordinal);
+        Assert.Contains("BingTranslateClient", src, StringComparison.Ordinal);
+        // CopyText 只 OCR，不浪费一次文本翻译。
+        var body = TestSource.MethodBody(src, "TranslationResponse TranslateWhilePumping");
+        Assert.Contains("if (!polishTargets || ocr.Pairs.Count == 0)", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AppServices_wires_shared_bing_llm_into_capture()
+    {
+        var body = TestSource.MethodBody(TestSource.Fixture("AppServices.cs"), "public AppServices()");
+        Assert.Contains("new CaptureService(Youdao, Store, _bingTranslate, _llmTranslate)", body, StringComparison.Ordinal);
     }
 
     [Fact]

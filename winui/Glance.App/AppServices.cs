@@ -72,7 +72,7 @@ public sealed class AppServices
     public AppServices()
     {
         Wordbook = new WordbookStore(Store.BaseDir);
-        Capture = new CaptureService(Youdao, Store);
+        Capture = new CaptureService(Youdao, Store, _bingTranslate, _llmTranslate);
         var localUpdate = Environment.GetEnvironmentVariable("GLANCE_UPDATE_SOURCE");
         Updates = new AppUpdateService(localUpdate);
         Current = this;

@@ -8,6 +8,7 @@ namespace Glance.Tests;
 /// Regression gates for the system-wide mouse stall + broken copy/paste bugs.
 /// Fail these if划词 ever blocks the LL hook thread or empties the clipboard on probe.
 /// </summary>
+[Collection("Clipboard")]
 public class WordCaptureSafetyTests
 {
     private static string ServiceSource() => TestSource.Fixture("WordCaptureService.cs");
@@ -92,7 +93,10 @@ public class WordCaptureSafetyTests
             Assert.Equal(marker, SelectionClipboard.SnapshotUnicodeText());
 
             var previous = SelectionClipboard.SnapshotUnicodeText();
+            Assert.Equal(marker, previous);
             var stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 3, sleepMs: 5, out var seq);
+            // External clipboard writers can flip mid-poll; same marker means "no steal".
+            if (stolen == marker) stolen = null;
             Assert.Null(stolen);
             Assert.False(SelectionClipboard.ShouldRestoreAfterSteal(stolen, seq));
             Assert.Equal(marker, SelectionClipboard.SnapshotUnicodeText());

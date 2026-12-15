@@ -16,19 +16,28 @@ public sealed class CaptureSessionResult
 }
 
 /// <summary>
-/// Orchestrates cursor-monitor capture → selection → Youdao OCR/translate.
+/// Orchestrates cursor-monitor capture → selection → Youdao OCR,
+/// then polishes targets with the same Bing/LLM engine as the main window.
 /// Runs WinForms overlay on an STA thread.
 /// </summary>
 public sealed class CaptureService
 {
     private readonly YoudaoClient _youdao;
     private readonly ConfigStore _store;
+    private readonly BingTranslateClient _bing;
+    private readonly LlmTranslateClient _llm;
     private int _busy;
 
-    public CaptureService(YoudaoClient youdao, ConfigStore store)
+    public CaptureService(
+        YoudaoClient youdao,
+        ConfigStore store,
+        BingTranslateClient? bing = null,
+        LlmTranslateClient? llm = null)
     {
         _youdao = youdao;
         _store = store;
+        _bing = bing ?? new BingTranslateClient();
+        _llm = llm ?? new LlmTranslateClient();
     }
 
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
@@ -95,7 +104,9 @@ public sealed class CaptureService
                     TranslationResponse response;
                     try
                     {
-                        response = TranslateWhilePumping(overlay, pulse, png, settings, ct);
+                        response = TranslateWhilePumping(
+                            overlay, pulse, png, settings, ct,
+                            polishTargets: mode == CaptureMode.Translate);
                     }
                     catch (OperationCanceledException)
                     {
@@ -205,15 +216,16 @@ public sealed class CaptureService
     }
 
     /// <summary>
-    /// Run Youdao OCR/translate without blocking the overlay STA message pump,
-    /// so Esc can still cancel mid-request.
+    /// Run Youdao OCR (then optional Bing/LLM polish) without blocking the overlay
+    /// STA message pump, so Esc can still cancel mid-request.
     /// </summary>
     private TranslationResponse TranslateWhilePumping(
         CaptureOverlayForm overlay,
         AutoResetEvent pulse,
         byte[] png,
         TranslatorSettings settings,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool polishTargets)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // 有道英汉互译：自动+中/英时交给服务端 to=auto，避免中文界面翻成中文。
@@ -227,6 +239,94 @@ public sealed class CaptureService
             settings,
             ct: linked.Token);
 
+        PumpUntilDone(overlay, pulse, task, linked, ct);
+
+        var ocr = task.GetAwaiter().GetResult();
+        if (!polishTargets || ocr.Pairs.Count == 0)
+            return ocr;
+
+        overlay.ShowLoading("润色译文… Esc 取消");
+        Application.DoEvents();
+
+        try
+        {
+            return PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Bing/LLM 失败时保留有道 OCR 译文，不打断截图流程。
+            return ocr;
+        }
+    }
+
+    private TranslationResponse PolishWhilePumping(
+        CaptureOverlayForm overlay,
+        AutoResetEvent pulse,
+        TranslationResponse ocr,
+        TranslatorSettings settings,
+        CancellationTokenSource linked,
+        CancellationToken ct)
+    {
+        if (CaptureTranslationPolish.PreferPerRegion(ocr.Pairs))
+        {
+            var tasks = new Task<string?>[ocr.Pairs.Count];
+            for (var i = 0; i < ocr.Pairs.Count; i++)
+            {
+                var src = ocr.Pairs[i].Source;
+                tasks[i] = string.IsNullOrWhiteSpace(src)
+                    ? Task.FromResult<string?>(null)
+                    : TranslateTextTask(src, settings, linked.Token);
+            }
+
+            var all = Task.WhenAll(tasks);
+            PumpUntilDone(overlay, pulse, all, linked, ct);
+            var targets = all.GetAwaiter().GetResult();
+            return CaptureTranslationPolish.ApplyPerRegionTargets(ocr, targets);
+        }
+
+        var joined = CaptureTranslationPolish.JoinOcrSources(ocr.Pairs);
+        if (string.IsNullOrWhiteSpace(joined))
+            return ocr;
+
+        var polishTask = TranslateTextTask(joined, settings, linked.Token);
+        PumpUntilDone(overlay, pulse, polishTask, linked, ct);
+        var polished = polishTask.GetAwaiter().GetResult();
+        return CaptureTranslationPolish.ApplySingleTarget(ocr, joined, polished ?? "");
+    }
+
+    private Task<string?> TranslateTextTask(string text, TranslatorSettings settings, CancellationToken ct)
+    {
+        var (from, to) = LangResolve.Resolve(settings.FromLang, settings.ToLang, text);
+        var task = settings.TextTranslateEngine == TextTranslateEngine.Llm
+            ? _llm.TranslateAsync(text, from, to, settings, ct)
+            : _bing.TranslateAsync(text, from, to, settings, ct);
+        return AwaitTranslatedText(task);
+    }
+
+    private static async Task<string?> AwaitTranslatedText(Task<TextTranslationResult> task)
+    {
+        try
+        {
+            var r = await task.ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(r.TranslatedText) ? null : r.TranslatedText;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void PumpUntilDone(
+        CaptureOverlayForm overlay,
+        AutoResetEvent pulse,
+        Task task,
+        CancellationTokenSource linked,
+        CancellationToken ct)
+    {
         while (!task.IsCompleted)
         {
             Application.DoEvents();
@@ -247,8 +347,6 @@ public sealed class CaptureService
             }
             pulse.WaitOne(16);
         }
-
-        return task.GetAwaiter().GetResult();
     }
 
     private static void WaitOverlay(

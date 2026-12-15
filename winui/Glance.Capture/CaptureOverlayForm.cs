@@ -166,6 +166,12 @@ public sealed class CaptureOverlayForm : Form
     internal void SetSelectionForTests(Rectangle selection)
         => _selection = selection;
 
+    /// <summary>Test hook: measured translation card height after ShowTranslatedResult.</summary>
+    internal int TranslationCardHeightForTests => _translationCardHeight;
+
+    /// <summary>Test hook: laid-out translation card width.</summary>
+    internal int TranslationCardWidthForTests => LayoutTranslationCard().Width;
+
     /// <summary>Test hook: paint the current overlay into a bitmap (STA).</summary>
     internal Bitmap RenderToBitmapForTests()
     {
@@ -368,27 +374,32 @@ public sealed class CaptureOverlayForm : Form
             : new Font(_resultFont.FontFamily, fontSize, FontStyle.Regular);
         var drawFont = font ?? _resultFont;
 
-        var lines = _targetText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var lineHeight = drawFont.GetHeight(g) * 1.28f;
-        var blockHeight = lineHeight * Math.Max(1, lines.Length);
-        var y = textRect.Y + Math.Max(0, (textRect.Height - blockHeight) / 2f);
-
-        using var format = new StringFormat
-        {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Near,
-            Trimming = StringTrimming.EllipsisWord,
-            FormatFlags = StringFormatFlags.LineLimit | StringFormatFlags.NoClip,
-        };
-
+        // 对比卡片按完整高度测量绘制；选区内空间不够再省略。
+        var wrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        foreach (var line in lines)
+        var measured = TextRenderer.MeasureText(
+            g, _targetText, drawFont, new Size(textRect.Width, int.MaxValue), wrap);
+        var drawFlags = wrap;
+        if (thin || measured.Height > textRect.Height)
+            drawFlags |= TextFormatFlags.EndEllipsis;
+
+        var drawRect = textRect;
+        if (!thin && measured.Height < textRect.Height)
         {
-            if (y > textRect.Bottom - 4) break;
-            var row = new RectangleF(textRect.X, y, textRect.Width, lineHeight);
-            g.DrawString(line.Length == 0 ? " " : line, drawFont, _resultText, row, format);
-            y += lineHeight;
+            drawRect = new Rectangle(
+                textRect.X,
+                textRect.Y + (textRect.Height - measured.Height) / 2,
+                textRect.Width,
+                measured.Height);
         }
+
+        TextRenderer.DrawText(
+            g,
+            _targetText,
+            drawFont,
+            drawRect,
+            _resultText.Color,
+            drawFlags);
     }
 
     private bool TryDrawRegionTexts(Graphics g, Rectangle dest)
@@ -434,32 +445,49 @@ public sealed class CaptureOverlayForm : Form
     private int MeasureTranslationHeight()
     {
         // Prefer text height — image-aspect cards from blank Youdao JPEGs grew into huge white slabs.
+        // Cap by screen, never by thin selection height (字幕行框会把长译文裁成省略号).
         if (!string.IsNullOrWhiteSpace(_targetText))
         {
-            var width = Math.Max(48, (_selection.IsEmpty ? 240 : _selection.Width) - CardPadX * 2);
+            var width = Math.Max(48, IdealCardWidth() - CardPadX * 2);
             var size = TextRenderer.MeasureText(
                 _targetText,
                 _resultFont,
                 new Size(width, int.MaxValue),
-                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-            // Extra air for 1.28 line-height used at paint time.
-            var textH = Math.Max(48, (int)(size.Height * 1.2) + CardPadY * 2);
-            var cap = _selection.IsEmpty ? 280 : Math.Max(72, Math.Min(280, (int)(_selection.Height * 1.4)));
-            return Math.Min(textH, Math.Max(cap, Height - 8));
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+            var textH = Math.Max(52, size.Height + CardPadY * 2 + 4);
+            var cap = Math.Min(Math.Max(120, (int)(Height * 0.48)), Height - 8);
+            return Math.Min(textH, cap);
         }
 
         if (_resultImage is not null && !_selection.IsEmpty && _resultImage.Width > 0
             && !LayoutImageHeuristics.ShouldSkip(_resultImage))
         {
-            var h = (int)Math.Round(_selection.Width * (double)_resultImage.Height / _resultImage.Width);
-            var cap = Math.Max(72, Math.Min(280, (int)(_selection.Height * 1.4)));
-            return Math.Clamp(h, 44, Math.Min(cap, Height - 8));
+            var h = (int)Math.Round(IdealCardWidth() * (double)_resultImage.Height / _resultImage.Width);
+            var cap = Math.Min(Math.Max(120, (int)(Height * 0.48)), Height - 8);
+            return Math.Clamp(h, 44, cap);
         }
 
         if (_pairs.Any(p => p.Bounds is not null) && !_selection.IsEmpty)
             return Math.Max(44, Math.Min(_selection.Height, 280));
 
         return 48;
+    }
+
+    /// <summary>短选区时加宽气泡，接近有道桌面的可读行宽。</summary>
+    private int IdealCardWidth()
+    {
+        if (_selection.IsEmpty) return Math.Min(360, Math.Max(40, Width - 8));
+        var baseW = Math.Max(40, _selection.Width);
+        if (string.IsNullOrWhiteSpace(_targetText) || baseW >= 360)
+            return Math.Min(baseW, Math.Max(40, Width - 8));
+
+        var measured = TextRenderer.MeasureText(
+            _targetText,
+            _resultFont,
+            new Size(480, int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+        var ideal = measured.Width + CardPadX * 2 + 8;
+        return Math.Clamp(Math.Max(baseW, ideal), baseW, Math.Min(480, Math.Max(40, Width - 8)));
     }
 
     private void DrawCompareToggle(Graphics g)
@@ -608,9 +636,11 @@ public sealed class CaptureOverlayForm : Form
     {
         if (_selection.IsEmpty) return Rectangle.Empty;
         var h = _translationCardHeight;
+        var w = IdealCardWidth();
+        var x = Math.Clamp(_selection.X, 4, Math.Max(4, Width - w - 4));
         var y = Math.Min(_selection.Bottom + CardGap, Height - h - 4);
         if (y < _selection.Bottom) y = Math.Max(4, _selection.Y - h - CardGap);
-        return new Rectangle(_selection.X, y, Math.Max(40, _selection.Width), h);
+        return new Rectangle(x, y, w, h);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
