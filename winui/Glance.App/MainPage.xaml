@@ -20,23 +20,18 @@
         <!-- Toolbar -->
         <Grid ColumnSpacing="6">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MaxWidth="160" />
+                <!-- Auto 语言框，避免和 spacer 抢 * 导致「自动检」截断 -->
                 <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" MaxWidth="160" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
             <ComboBox
                 x:Name="FromLangBox"
                 Grid.Column="0"
-                MinWidth="108"
-                HorizontalAlignment="Stretch"
+                Width="112"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
             <Button
@@ -59,15 +54,15 @@
             <ComboBox
                 x:Name="ToLangBox"
                 Grid.Column="2"
-                MinWidth="108"
-                HorizontalAlignment="Stretch"
+                Width="100"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
 
             <StackPanel
                 Grid.Column="4"
                 Orientation="Horizontal"
-                Spacing="2">
+                Spacing="2"
+                VerticalAlignment="Center">
                 <ToggleButton
                     x:Name="WordCaptureButton"
                     Click="OnWordCaptureToggle"
@@ -133,7 +128,7 @@
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="InputBox"
-                        MinHeight="32"
+                        MinHeight="96"
                         MaxHeight="160"
                         PlaceholderText="输入或粘贴要翻译的文本…"
                         Style="{StaticResource GlancePaneTextBoxStyle}"
@@ -214,7 +209,7 @@
                     <TextBox
                         x:Name="OutputBox"
                         MaxHeight="160"
-                        MinHeight="32"
+                        MinHeight="96"
                         IsReadOnly="True"
                         PlaceholderText=""
                         Style="{StaticResource GlancePaneTextBoxStyle}">

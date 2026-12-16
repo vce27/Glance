@@ -89,6 +89,16 @@ public class CoreSafetyTests
         Assert.Equal("legacy-plain", SecretStore.Unprotect("legacy-plain"));
     }
 
+    [Theory]
+    [InlineData(false, new string[0], false)]
+    [InlineData(true, new string[0], true)]
+    [InlineData(false, new[] { "--show" }, false)]
+    [InlineData(true, new[] { "--show" }, false)]
+    [InlineData(false, new[] { "--minimized" }, true)]
+    [InlineData(true, new[] { "--minimized", "--show" }, false)]
+    public void LaunchArgs_start_minimized(bool startInTray, string[] args, bool expect)
+        => Assert.Equal(expect, LaunchArgs.ShouldStartMinimized(args, startInTray));
+
     [Fact]
     public void WordbookStore_upsert_remove_is_consistent()
     {

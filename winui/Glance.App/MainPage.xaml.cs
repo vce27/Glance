@@ -28,7 +28,7 @@ public sealed partial class MainPage : Page
 {
     private static readonly (string Value, string Label)[] Languages =
     [
-        ("auto", "自动检测 · 英汉互译"),
+        ("auto", "自动检测"),
         ("zh-CHS", "中文简体"),
         ("zh-CHT", "中文繁体"),
         ("en", "英语"),
@@ -171,6 +171,8 @@ public sealed partial class MainPage : Page
     private void RefreshToolbarTooltips()
     {
         var s = _services.Store.LoadSettings();
+        ToolTipService.SetToolTip(FromLangBox, "源语言（自动检测 = 英汉互译）");
+        ToolTipService.SetToolTip(ToLangBox, "目标语言");
         ToolTipService.SetToolTip(SwapLangButton, "交换语言");
         ToolTipService.SetToolTip(WordCaptureButton, s.WordCaptureEnabled ? "划词取词：开" : "划词取词：关");
         ToolTipService.SetToolTip(PinButton, "置顶窗口");
@@ -779,9 +781,11 @@ public sealed partial class MainPage : Page
         var colW = Math.Max(80, (pageWidthDip - 28 - 10) / 2);
         var wrap = Math.Max(60, colW - 24);
         const double maxH = 160;
+        // 空窗也保持固定舒适高度，避免每次打开扁成一条 + 底下留白。
+        const double floor = 96;
         var h = Math.Max(
-            ProbePaneTextHeight(InputBox, wrap, maxH),
-            ProbePaneTextHeight(OutputBox, wrap, maxH));
+            ProbePaneTextHeight(InputBox, wrap, maxH, floor),
+            ProbePaneTextHeight(OutputBox, wrap, maxH, floor));
         InputBox.Height = h;
         OutputBox.Height = h;
     }
@@ -808,9 +812,10 @@ public sealed partial class MainPage : Page
         DictSenseList.Height = count * 22;
     }
 
-    private static double ProbePaneTextHeight(TextBox box, double wrapWidthDip, double maxHeight)
+    private static double ProbePaneTextHeight(
+        TextBox box, double wrapWidthDip, double maxHeight, double floor)
     {
-        var minH = box.MinHeight > 0 ? box.MinHeight : 28;
+        var minH = Math.Max(floor, box.MinHeight > 0 ? box.MinHeight : floor);
         var text = box.Text ?? "";
         if (string.IsNullOrEmpty(text))
             return minH;

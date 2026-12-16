@@ -176,6 +176,8 @@ public class CaptureSafetyTests
         Assert.Contains("ProbePaneTextHeight", page, StringComparison.Ordinal);
         Assert.Contains("InputBox.Height = h", page, StringComparison.Ordinal);
         Assert.Contains("OutputBox.Height = h", page, StringComparison.Ordinal);
+        // Empty panes must keep a fixed floor — not collapse to 28/32 every open.
+        Assert.Contains("const double floor = 96", page, StringComparison.Ordinal);
     }
 
     [Fact]

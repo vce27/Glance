@@ -10,7 +10,12 @@ namespace Glance.App;
 
 public sealed class AppServices
 {
-    public const string SilentStartArg = "--minimized";
+    public const string SilentStartArg = LaunchArgs.Minimized;
+    public const string ShowStartArg = LaunchArgs.Show;
+
+    public static bool ShouldStartMinimized(IEnumerable<string> args, bool startInTray = false)
+        => LaunchArgs.ShouldStartMinimized(args, startInTray);
+
     private const int HotkeyIdTranslate = 0x4701;
     private const int HotkeyIdCopy = 0x4702;
     private const int HotkeyIdPopup = 0x4703;

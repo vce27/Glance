@@ -169,7 +169,7 @@ public static class AutostartHelper
         using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
         if (key is null) return;
         if (enabled)
-            key.SetValue(ValueName, $"\"{exePath}\" --minimized");
+            key.SetValue(ValueName, $"\"{exePath}\" {LaunchArgs.Minimized}");
         else
             key.DeleteValue(ValueName, false);
     }
