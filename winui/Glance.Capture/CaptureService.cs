@@ -104,6 +104,7 @@ public sealed class CaptureService
                     TranslationResponse response;
                     try
                     {
+                        // 先出有道结果（原图换字），需要时再后台润色——不再卡「润色译文…」。
                         response = TranslateWhilePumping(
                             overlay, pulse, png, settings, ct,
                             polishTargets: mode == CaptureMode.Translate);
@@ -143,7 +144,10 @@ public sealed class CaptureService
                         return;
                     }
 
-                    overlay.ShowTranslatedResult(DecodeImagePayload(response.RenderedImageBase64), response.Pairs);
+                    // TranslateWhilePumping 已在有道返回后立刻 ShowTranslatedResult；
+                    // 若跳过润色则这里再铺一次，保证路径一致。
+                    if (!overlay.IsShowingResult)
+                        overlay.ShowTranslatedResult(DecodeImagePayload(response.RenderedImageBase64), response.Pairs);
 
                     WaitOverlay(overlay, pulse,
                         () => overlay.IsDisposed || !overlay.IsShowingResult || overlay.Result is not null,
@@ -216,8 +220,8 @@ public sealed class CaptureService
     }
 
     /// <summary>
-    /// Run Youdao OCR (then optional Bing/LLM polish) without blocking the overlay
-    /// STA message pump, so Esc can still cancel mid-request.
+    /// Youdao first (show in-place ASAP), optional Bing/LLM polish in background.
+    /// STA pump stays alive so Esc / 对比 still work during polish.
     /// </summary>
     private TranslationResponse TranslateWhilePumping(
         CaptureOverlayForm overlay,
@@ -242,15 +246,25 @@ public sealed class CaptureService
         PumpUntilDone(overlay, pulse, task, linked, ct);
 
         var ocr = task.GetAwaiter().GetResult();
-        if (!polishTargets || ocr.Pairs.Count == 0)
+        if (!polishTargets)
             return ocr;
 
-        overlay.ShowLoading("润色译文… Esc 取消");
+        // 立刻原图换字——体感跟有道一样快；润色不再挡首屏。
+        overlay.ShowTranslatedResult(DecodeImagePayload(ocr.RenderedImageBase64), ocr.Pairs);
         Application.DoEvents();
+
+        if (ocr.Pairs.Count == 0 || CaptureTranslationPolish.ShouldSkipPolish(ocr.Pairs))
+            return ocr;
 
         try
         {
-            return PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct);
+            var polished = PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct);
+            if (overlay.IsDisposed || !overlay.IsShowingResult)
+                return ocr;
+            // 用户已在看有道结果；润色好了再悄悄换上。
+            overlay.ShowTranslatedResult(DecodeImagePayload(polished.RenderedImageBase64), polished.Pairs);
+            Application.DoEvents();
+            return polished;
         }
         catch (OperationCanceledException)
         {

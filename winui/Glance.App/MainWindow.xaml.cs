@@ -55,6 +55,8 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// Size the HWND client area to the laid-out content height (DPI-aware).
+    /// Measures TitleBar + MainPage separately — never the already-stretched window root
+    /// (that DesiredSize sticks to the old tall client and cannot shrink).
     /// </summary>
     public void SnapToContent(bool forceCompactWidth = false)
     {
@@ -70,14 +72,34 @@ public sealed partial class MainWindow : Window
             widthPx = compactW;
         var widthDip = widthPx / scale;
 
-        root.UpdateLayout();
-        root.InvalidateMeasure();
-        root.Measure(new Size(widthDip, double.PositiveInfinity));
-        var heightDip = root.DesiredSize.Height;
+        AppTitleBar.InvalidateMeasure();
+        AppTitleBar.Measure(new Size(widthDip, 200));
+        var titleH = AppTitleBar.DesiredSize.Height;
+        if (titleH < 1)
+            titleH = AppTitleBar.ActualHeight > 0 ? AppTitleBar.ActualHeight : 40;
+
+        // Sum visible MainPage rows — don't trust Page.DesiredSize (TextBox/ItemsControl inflate).
+        double pageH;
+        if (RootFrame.Content is MainPage page)
+            pageH = page.MeasureTightContentHeight(widthDip);
+        else if (RootFrame.Content is FrameworkElement pageEl)
+        {
+            pageEl.InvalidateMeasure();
+            pageEl.Measure(new Size(widthDip, 1200));
+            pageH = pageEl.DesiredSize.Height;
+        }
+        else
+        {
+            root.InvalidateMeasure();
+            root.Measure(new Size(widthDip, 1200));
+            pageH = Math.Max(0, root.DesiredSize.Height - titleH);
+        }
+
+        var heightDip = titleH + pageH;
         if (heightDip <= 0) return;
 
         var w = Math.Max(480, widthPx);
-        var h = Math.Max(200, (int)Math.Ceiling(heightDip * scale));
+        var h = Math.Max(140, (int)Math.Ceiling(heightDip * scale));
         try
         {
             AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(w, h));

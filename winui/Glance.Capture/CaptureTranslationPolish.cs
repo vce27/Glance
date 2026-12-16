@@ -8,6 +8,31 @@ namespace Glance.Capture;
 internal static class CaptureTranslationPolish
 {
     /// <summary>
+    /// 有道已给出译文时，短/中等长度直接用，少一次 Bing/LLM（截图要效率）。
+    /// 很长段落才后台润色，压「无所不能的创作」这类生硬机翻。
+    /// </summary>
+    public const int SkipPolishMaxSourceChars = 120;
+
+    public static bool ShouldSkipPolish(IReadOnlyList<TranslationPair> pairs)
+    {
+        if (pairs.Count == 0) return true;
+
+        var hasTarget = false;
+        var sourceChars = 0;
+        foreach (var p in pairs)
+        {
+            if (!string.IsNullOrWhiteSpace(p.Target))
+                hasTarget = true;
+            if (!string.IsNullOrWhiteSpace(p.Source))
+                sourceChars += p.Source.Trim().Length;
+        }
+
+        if (!hasTarget) return false;
+        // 图标名、README 一行、发行说明：有道 OCR-MT 通常够用。
+        return sourceChars > 0 && sourceChars <= SkipPolishMaxSourceChars;
+    }
+
+    /// <summary>
     /// 多块带框区域：逐条重翻，保留布局；短句/单行：拼成一段再翻，语气更完整。
     /// </summary>
     public static bool PreferPerRegion(IReadOnlyList<TranslationPair> pairs)

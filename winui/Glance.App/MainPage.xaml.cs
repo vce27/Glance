@@ -137,7 +137,8 @@ public sealed partial class MainPage : Page
             || message.Contains("已复制", StringComparison.Ordinal)
             || message.Contains("已加入", StringComparison.Ordinal)
             || message.Contains("已移出", StringComparison.Ordinal)
-            || message.Contains("已送入", StringComparison.Ordinal);
+            || message.Contains("已送入", StringComparison.Ordinal)
+            || message.Contains("截屏翻译完成", StringComparison.Ordinal);
         if (!transient) return;
 
         _statusClear ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
@@ -437,6 +438,12 @@ public sealed partial class MainPage : Page
                 OutputBox.Text = target;
                 SetStatus("截屏翻译完成 · 有道 OCR");
             }
+
+            if (AppServices.Current.MainWindow is MainWindow main)
+            {
+                main.SnapToContent();
+                DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+            }
         }
         finally
         {
@@ -593,7 +600,7 @@ public sealed partial class MainPage : Page
 
             if (seq != _translateSeq) return;
             ApplyOutputPinyin(result.TranslatedText, pinyin);
-            ClearStatus();
+            ClearStatus(); // also SnapToContent — TextBox Height fitted inside
         }
         catch (Exception ex)
         {
@@ -643,8 +650,8 @@ public sealed partial class MainPage : Page
         var input = InputBox.Text?.Trim() ?? "";
         var inputIsHan = LooksChinese(input);
 
-        // Chinese pinyin under the source pane; English IPA stays in the compact dict strip.
-        if (inputIsHan && !string.IsNullOrWhiteSpace(_phonetic))
+        // Chinese pinyin under the source pane (短词 ≤8 字); English IPA stays in the dict strip.
+        if (inputIsHan && !string.IsNullOrWhiteSpace(_phonetic) && ShouldShowSidePinyin(input))
         {
             DictPhoneticText.Visibility = Visibility.Collapsed;
             SetSidePinyin(InputPinyinText, _phonetic);
@@ -652,10 +659,19 @@ public sealed partial class MainPage : Page
         else
         {
             SetSidePinyin(InputPinyinText, "");
-            DictPhoneticText.Text = _phonetic;
-            DictPhoneticText.Visibility = string.IsNullOrWhiteSpace(_phonetic)
-                ? Visibility.Collapsed
-                : Visibility.Visible;
+            // 长中文不再旁注拼音，字典条也不重复挂整段拼音。
+            if (inputIsHan && !ShouldShowSidePinyin(input))
+            {
+                DictPhoneticText.Text = "";
+                DictPhoneticText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                DictPhoneticText.Text = _phonetic;
+                DictPhoneticText.Visibility = string.IsNullOrWhiteSpace(_phonetic)
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
+            }
         }
 
         // 有道同款：词性 + 词头/多义；网络释义并入列表，避免只剩一颗「rainbow」芯片。
@@ -688,21 +704,26 @@ public sealed partial class MainPage : Page
         if (AppServices.Current.MainWindow is MainWindow win)
         {
             win.SnapToContent();
-            // Second pass after ItemsControl realizes rows (同划词 SnapHeight).
-            DispatcherQueue.TryEnqueue(() => win.SnapToContent());
+            // ItemsControl rows often land after the first layout pass — snap again next ticks.
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                win.SnapToContent();
+                DispatcherQueue.TryEnqueue(() => win.SnapToContent());
+            });
         }
     }
 
     private void ApplyOutputPinyin(string translated, string transliteration)
     {
-        if (!string.IsNullOrWhiteSpace(transliteration) && LooksChinese(translated))
+        if (!string.IsNullOrWhiteSpace(transliteration)
+            && LooksChinese(translated)
+            && ShouldShowSidePinyin(translated))
         {
             SetSidePinyin(OutputPinyinText, transliteration.Trim());
             return;
         }
 
-        if (!LooksChinese(translated))
-            SetSidePinyin(OutputPinyinText, "");
+        SetSidePinyin(OutputPinyinText, "");
     }
 
     private static void SetSidePinyin(TextBlock box, string value)
@@ -711,6 +732,99 @@ public sealed partial class MainPage : Page
         box.Visibility = string.IsNullOrWhiteSpace(box.Text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    /// <summary>主窗旁注拼音只给短词；超过 8 个汉字不显示。</summary>
+    private const int MaxSidePinyinHanChars = 8;
+
+    private static bool ShouldShowSidePinyin(string? hanText)
+        => TextScript.CountCjk(hanText) is > 0 and <= MaxSidePinyinHanChars;
+
     private static bool LooksChinese(string? text) => TextScript.LooksChinese(text); // used for pinyin UI hints
+
+    /// <summary>
+    /// Intrinsic page height for SnapToContent: fit panes/dict, then sum visible root rows.
+    /// </summary>
+    internal double MeasureTightContentHeight(double pageWidthDip)
+    {
+        FitPanesForSnap(pageWidthDip);
+        FitDictListHeight();
+
+        if (Content is not Grid root)
+            return 0;
+
+        var innerW = Math.Max(1, pageWidthDip - root.Padding.Left - root.Padding.Right);
+        double h = root.Padding.Top + root.Padding.Bottom;
+        var visible = 0;
+        foreach (var child in root.Children.OfType<FrameworkElement>())
+        {
+            if (child.Visibility != Visibility.Visible)
+                continue;
+            child.InvalidateMeasure();
+            child.Measure(new Windows.Foundation.Size(innerW, 800));
+            h += child.DesiredSize.Height;
+            visible++;
+        }
+
+        if (visible > 1)
+            h += root.RowSpacing * (visible - 1);
+        return h;
+    }
+
+    /// <summary>
+    /// WinUI TextBox DesiredSize under tall measure sticks at MaxHeight — set Height from a TextBlock probe.
+    /// Both panes share one height so source/target cards stay twins.
+    /// </summary>
+    internal void FitPanesForSnap(double pageWidthDip)
+    {
+        // Page padding 14+14, column spacing 10, card inner padding ~24.
+        var colW = Math.Max(80, (pageWidthDip - 28 - 10) / 2);
+        var wrap = Math.Max(60, colW - 24);
+        const double maxH = 160;
+        var h = Math.Max(
+            ProbePaneTextHeight(InputBox, wrap, maxH),
+            ProbePaneTextHeight(OutputBox, wrap, maxH));
+        InputBox.Height = h;
+        OutputBox.Height = h;
+    }
+
+    private void FitDictListHeight()
+    {
+        if (DictSenseList.Visibility != Visibility.Visible
+            || DictSenseList.ItemsSource is not System.Collections.IEnumerable items)
+        {
+            DictSenseList.ClearValue(HeightProperty);
+            return;
+        }
+
+        var count = 0;
+        foreach (var _ in items)
+            count++;
+        if (count <= 0)
+        {
+            DictSenseList.Height = 0;
+            return;
+        }
+
+        // Compact 12px rows (~20–22px with margin); don't let ItemsControl reserve a tall viewport.
+        DictSenseList.Height = count * 22;
+    }
+
+    private static double ProbePaneTextHeight(TextBox box, double wrapWidthDip, double maxHeight)
+    {
+        var minH = box.MinHeight > 0 ? box.MinHeight : 28;
+        var text = box.Text ?? "";
+        if (string.IsNullOrEmpty(text))
+            return minH;
+
+        var probe = new TextBlock
+        {
+            Text = text,
+            FontSize = box.FontSize > 0 ? box.FontSize : 15,
+            FontFamily = box.FontFamily,
+            TextWrapping = TextWrapping.Wrap,
+            Width = wrapWidthDip,
+        };
+        probe.Measure(new Windows.Foundation.Size(wrapWidthDip, double.PositiveInfinity));
+        return Math.Clamp(Math.Ceiling(probe.DesiredSize.Height + 6), minH, maxHeight);
+    }
 
 }

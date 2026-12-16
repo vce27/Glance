@@ -141,11 +141,124 @@ public class CaptureOverlayRenderTests
     {
         var body = TestSource.MethodBody(
             TestSource.Fixture("CaptureOverlayForm.cs"),
-            "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection)");
+            "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection, Color? ink = null)");
         Assert.Contains("fillSelection", body, StringComparison.Ordinal);
         Assert.Contains("DrawPlainTranslation", body, StringComparison.Ordinal);
         Assert.Contains("!fillSelection", body, StringComparison.Ordinal);
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Integration_thin_selection_compare_card_twins_youdao_short_line()
+    {
+        RunSta(() =>
+        {
+            // 有道感：短句对比气泡 ≈ 选区同高，白底，贴在上方。
+            using var screen = new Bitmap(640, 480, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+            {
+                g.Clear(Color.FromArgb(246, 248, 250));
+                using var ink = new SolidBrush(Color.FromArgb(87, 96, 106));
+                using var font = new Font("Segoe UI", 11f, FontStyle.Regular);
+                g.DrawString("github-actions released this", font, ink, 84, 84);
+            }
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 480),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            const int selY = 80;
+            const int selH = 28;
+            overlay.SetSelectionForTests(new Rectangle(80, selY, 280, selH));
+            overlay.ShowTranslatedResult(null,
+            [
+                new TranslationPair
+                {
+                    Source = "github-actions released this",
+                    Target = "github-actions 发布了这个",
+                },
+            ]);
+
+            Assert.True(
+                Math.Abs(overlay.TranslationCardHeightForTests - selH) <= 4,
+                $"short Youdao twin should match selection height, got {overlay.TranslationCardHeightForTests}");
+            // 矮行短句可略宽于选区以保单行；多行段落才锁死同宽。
+            Assert.True(
+                overlay.TranslationCardWidthForTests is >= 280 and <= 420,
+                $"short tip width out of range: {overlay.TranslationCardWidthForTests}");
+
+            using var painted = overlay.RenderToBitmapForTests();
+            var cardH = overlay.TranslationCardHeightForTests;
+            var cardTop = selY - cardH - 6; // LayoutTranslationCard prefers above
+            var pureWhite = 0;
+            var light = 0;
+            var samples = 0;
+            for (var y = cardTop; y < Math.Min(cardTop + cardH, selY - 1); y += 2)
+            for (var x = 80; x < 80 + overlay.TranslationCardWidthForTests; x += 2)
+            {
+                var c = painted.GetPixel(x, y);
+                samples++;
+                if (c.R >= 250 && c.G >= 250 && c.B >= 250) pureWhite++;
+                if (c.R >= 180 && c.G >= 180 && c.B >= 180) light++;
+            }
+            Assert.True(samples > 0);
+            // 毛玻璃：浅色底，不是整块纯白。
+            Assert.True(light > samples / 4, $"expected frosted light tip, got light={light}/{samples}");
+            Assert.True(pureWhite < samples * 0.9, $"frosted tip should not be solid white, got {pureWhite}/{samples}");
+        });
+    }
+
+    [Fact]
+    public void Regression_compare_frost_must_not_blit_source_glyphs_under_card()
+    {
+        // 气泡矩形常压在原文上；若把该矩形缩放送上，对比气泡会浮出模糊中文。
+        var body = TestSource.MethodBody(
+            TestSource.Fixture("CaptureOverlayForm.cs"),
+            "void DrawFrostedGlassCard");
+        Assert.Contains("SampleBackground", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("src.Width / 10", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("HighQualityBicubic", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Integration_compare_on_keeps_original_in_selection_not_target()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 400, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+            {
+                g.Clear(Color.FromArgb(246, 248, 250));
+                using var ink = new SolidBrush(Color.FromArgb(20, 20, 20));
+                using var font = new Font("Segoe UI", 14f, FontStyle.Regular);
+                // Unique dark ink block in the selection — must survive compare-on paint.
+                g.FillRectangle(ink, 80, 100, 40, 20);
+            }
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 400),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            overlay.SetSelectionForTests(new Rectangle(80, 96, 280, 28));
+            overlay.ShowTranslatedResult(null,
+            [
+                new TranslationPair
+                {
+                    Source = "OCR software",
+                    Target = "OCR software, free and offline.",
+                },
+            ]);
+
+            using var painted = overlay.RenderToBitmapForTests();
+            var c = painted.GetPixel(90, 110);
+            Assert.True(
+                c.R < 40 && c.G < 40 && c.B < 40,
+                $"compare-on selection must keep original pixels, got {c}");
+        });
     }
 
     [Fact]
@@ -155,7 +268,7 @@ public class CaptureOverlayRenderTests
         {
             using var screen = new Bitmap(640, 480, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(screen))
-                g.Clear(Color.FromArgb(28, 28, 32));
+                g.Clear(Color.FromArgb(246, 248, 250));
 
             using var overlay = new CaptureOverlayForm(new MonitorSnapshot
             {
@@ -163,7 +276,7 @@ public class CaptureOverlayRenderTests
                 Bitmap = (Bitmap)screen.Clone(),
             });
             overlay.ShowCompareOverlay = true;
-            // 字幕级矮选区：旧逻辑会把卡片高度钳在 ~1.4×选区，译文被省略。
+            // 长译文仍要撑开，不能被矮选区裁成省略号。
             overlay.SetSelectionForTests(new Rectangle(80, 80, 280, 28));
             overlay.ShowTranslatedResult(null,
             [
@@ -175,23 +288,99 @@ public class CaptureOverlayRenderTests
             ]);
 
             Assert.True(
-                overlay.TranslationCardHeightForTests > 56,
+                overlay.TranslationCardHeightForTests > 40,
                 $"card should expand beyond thin selection, got {overlay.TranslationCardHeightForTests}");
-            Assert.True(
-                overlay.TranslationCardWidthForTests >= 280,
-                $"card width should be at least selection width, got {overlay.TranslationCardWidthForTests}");
+            Assert.Equal(280, overlay.TranslationCardWidthForTests);
+        });
+    }
 
-            // 对比开：卡片区域应出现浅色底板像素（非纯暗屏）。
-            using var painted = overlay.RenderToBitmapForTests();
-            var cardTop = 80 + 28 + 10;
-            var light = 0;
-            for (var y = cardTop; y < Math.Min(cardTop + overlay.TranslationCardHeightForTests, 470); y += 3)
-            for (var x = 80; x < 80 + Math.Min(overlay.TranslationCardWidthForTests, 400); x += 3)
+    [Fact]
+    public void Integration_compare_paragraph_matches_selection_width_like_youdao()
+    {
+        RunSta(() =>
+        {
+            // 有道：气泡与选区同宽 → 换行行数接近原文，而不是加宽后压成更少行。
+            using var screen = new Bitmap(900, 600, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+                g.Clear(Color.White);
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
             {
-                var c = painted.GetPixel(x, y);
-                if (c.R > 200 && c.G > 200 && c.B > 200) light++;
+                Bounds = new Rectangle(0, 0, 900, 600),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            var sel = new Rectangle(40, 200, 420, 160);
+            overlay.SetSelectionForTests(sel);
+            overlay.ShowTranslatedResult(null,
+            [
+                new TranslationPair
+                {
+                    Source = "Show the battery level of wireless mice, headsets, keyboards and controllers on the Windows 10/11 taskbar. Lightweight tray app, no vendor software needed. Supports Logitech, Razer, SteelSeries, Corsair, HyperX, Glorious, PS4/PS5 DualSense, Xbox and Bluetooth devices.",
+                    Target = "在 Windows 10/11 任务栏上显示无线鼠标、耳机、键盘和控制器的电池电量。轻量级托盘应用，无需厂商软件。支持 Logitech、Razer、SteelSeries、Corsair、HyperX、Glorious、PS4/PS5 DualSense、Xbox 及蓝牙设备。",
+                },
+            ]);
+
+            Assert.Equal(sel.Width, overlay.TranslationCardWidthForTests);
+            Assert.True(
+                overlay.TranslationCardHeightForTests >= (int)(sel.Height * 0.55),
+                $"card height should stay near selection block, got {overlay.TranslationCardHeightForTests} vs sel {sel.Height}");
+        });
+    }
+
+    [Fact]
+    public void Integration_craft_anything_line_keeps_full_text_and_toolbar_clear()
+    {
+        RunSta(() =>
+        {
+            // 复现用户截图：宽扁选区 + 长句对比；气泡不得裁句，工具条不得压原文。
+            using var screen = new Bitmap(900, 500, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen))
+            {
+                g.Clear(Color.FromArgb(255, 255, 255));
+                using var ink = new SolidBrush(Color.FromArgb(31, 35, 40));
+                using var font = new Font("Segoe UI", 14f, FontStyle.Regular);
+                g.DrawString(
+                    "Craft anything: understand how any software works, and craft your own.",
+                    font, ink, 40, 120);
             }
-            Assert.True(light > 40, $"expected light compare-card pixels, got {light}");
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 900, 500),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            var sel = new Rectangle(40, 118, 700, 26);
+            overlay.SetSelectionForTests(sel);
+            const string zh = "打造一切：理解任何软件的工作原理，并打造你自己的。";
+            overlay.ShowTranslatedResult(null,
+            [
+                new TranslationPair
+                {
+                    Source = "Craft anything: understand how any software works, and craft your own.",
+                    Target = zh,
+                },
+            ]);
+
+            Assert.True(
+                overlay.TranslationCardHeightForTests > sel.Height + 8,
+                $"long craft-anything line must grow card, got {overlay.TranslationCardHeightForTests}");
+
+            var card = overlay.TranslationCardForTests;
+            Assert.True(card.Bottom <= sel.Y - 2 || card.Y >= sel.Bottom + 2,
+                $"card should not cover selection, card={card} sel={sel}");
+
+            var (compare, copy) = overlay.ToolbarForTests();
+            var bar = Rectangle.Union(compare, copy);
+            Assert.False(bar.IntersectsWith(sel), $"toolbar covers selection: bar={bar} sel={sel}");
+            Assert.False(bar.IntersectsWith(card), $"toolbar covers card: bar={bar} card={card}");
+
+            // 源码层：对比绘制不得再 EndEllipsis 裁句。
+            var body = TestSource.MethodBody(
+                TestSource.Fixture("CaptureOverlayForm.cs"),
+                "void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin, Color? ink = null)");
+            Assert.Contains("!compare &&", body, StringComparison.Ordinal);
         });
     }
 

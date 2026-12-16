@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.RegularExpressions;
 using Glance.Core;
 
@@ -8,8 +6,8 @@ namespace Glance.App;
 
 /// <summary>
 /// Global select-to-lookup, aligned with 有道划词:
-/// mouse-up after drag/double-click → UIA → WM_COPY → Ctrl+C (clipboard restored) → OCR.
-/// Ctrl+C is how Youdao works "everywhere"; we only skip known terminals (SIGINT).
+/// mouse-up after drag/double-click → UIA → WM_COPY → OCR.
+/// Does not synthesize Ctrl+C (clipboard flash / editor interruption).
 /// </summary>
 internal sealed class WordCaptureService : IDisposable
 {
@@ -35,19 +33,6 @@ internal sealed class WordCaptureService : IDisposable
     private const int VkRControl = 0xA3;
     private const int DoubleCtrlGapMs = 420;
     private const int ArmedTtlMs = 8000;
-
-    /// <summary>
-    /// Processes where Ctrl+C is SIGINT / interrupt — never synthesize keys.
-    /// Editors (Cursor/Code/…) stay allowed: same as Youdao, Ctrl+C = copy.
-    /// </summary>
-    private static readonly HashSet<string> CtrlCUnsafeTerminals = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "windowsterminal", "wt", "openconsole", "conhost",
-        "termark", "hyper", "alacritty", "wezterm", "wezterm-gui",
-        "mintty", "conemu", "conemu64", "tabby", "warp", "war.exe",
-        "kitty", "putty", "securecrt", "xshell", "mobaxterm",
-        "fluent-terminal", "terminus", "electerm",
-    };
 
     private static readonly Regex WordLike = new(
         @"^[\p{L}\p{M}\p{N}'’.\-]+(?:\s+[\p{L}\p{M}\p{N}'’.\-]+){0,2}$",
@@ -302,23 +287,21 @@ internal sealed class WordCaptureService : IDisposable
             var fg = GetForegroundWindow();
             var atPoint = WindowFromPoint(new Point { X = screenX, Y = screenY });
             var rootAtPoint = atPoint != IntPtr.Zero ? GetAncestor(atPoint, GaRoot) : IntPtr.Zero;
-            foreach (var hwnd in new[] { fg, rootAtPoint, atPoint })
-            {
-                if (hwnd == IntPtr.Zero) continue;
-                GetWindowThreadProcessId(hwnd, out var pid);
-                if (pid == (uint)Environment.ProcessId)
-                    return;
-            }
+            var dragOrigin = WindowFromPoint(new Point { X = dragX0, Y = dragY0 });
+            // Never probe while selecting inside Glance — WM_COPY on our TextBox feels like Ctrl+C.
+            if (IsOwnProcessWindow(fg)
+                || IsOwnProcessWindow(rootAtPoint)
+                || IsOwnProcessWindow(atPoint)
+                || IsOwnProcessWindow(dragOrigin)
+                || IsOwnProcessWindow(dragOrigin != IntPtr.Zero ? GetAncestor(dragOrigin, GaRoot) : IntPtr.Zero))
+                return;
 
             // Prefer UIA — never touch the clipboard when selection is readable.
-            var allowCtrlC = CanUseCtrlC(fg, rootAtPoint);
+            // No synthetic Ctrl+C: it flashes the clipboard on every drag-select in editors.
             string? text = UiaSelectionReader.TryRead(screenX, screenY);
 
             if (string.IsNullOrWhiteSpace(text))
                 text = TryCopyViaWmCopy(atPoint);
-
-            if (string.IsNullOrWhiteSpace(text) && allowCtrlC)
-                text = StealSelectionText();
 
             if (!string.IsNullOrWhiteSpace(text))
             {
@@ -385,47 +368,11 @@ internal sealed class WordCaptureService : IDisposable
 
     private static bool LooksChinese(string text) => TextScript.LooksChinese(text);
 
-    /// <summary>
-    /// Youdao-style: Ctrl+C almost everywhere. Skip only consoles / terminal apps (SIGINT).
-    /// </summary>
-    private static bool CanUseCtrlC(IntPtr fg, IntPtr rootAtPoint)
-    {
-        foreach (var hwnd in new[] { fg, rootAtPoint })
-        {
-            if (hwnd == IntPtr.Zero) continue;
-            if (IsTerminalWindowClass(hwnd)) return false;
-            if (IsUnsafeTerminalProcess(hwnd)) return false;
-        }
-        return true;
-    }
-
-    private static bool IsUnsafeTerminalProcess(IntPtr hwnd)
+    private static bool IsOwnProcessWindow(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return false;
         GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid == 0) return false;
-        try
-        {
-            using var proc = Process.GetProcessById((int)pid);
-            return CtrlCUnsafeTerminals.Contains(proc.ProcessName);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsTerminalWindowClass(IntPtr hwnd)
-    {
-        var cls = new StringBuilder(256);
-        if (GetClassName(hwnd, cls, cls.Capacity) <= 0) return false;
-        var name = cls.ToString();
-        return name.Equals("ConsoleWindowClass", StringComparison.OrdinalIgnoreCase)
-               || name.Equals("CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase)
-               || name.Contains("Console", StringComparison.OrdinalIgnoreCase)
-               || name.Contains("Terminal", StringComparison.OrdinalIgnoreCase)
-               || name.StartsWith("ConEmu", StringComparison.OrdinalIgnoreCase)
-               || name.Equals("mintty", StringComparison.OrdinalIgnoreCase);
+        return pid == (uint)Environment.ProcessId;
     }
 
     /// <summary>
@@ -445,6 +392,8 @@ internal sealed class WordCaptureService : IDisposable
         {
             for (var hop = 0; hop < 3 && hwnd != IntPtr.Zero; hop++)
             {
+                if (IsOwnProcessWindow(hwnd))
+                    return null;
                 SendMessage(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero);
                 stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 4, sleepMs: 8, out seqWhenStolen);
                 if (stolen is not null) return stolen;
@@ -455,33 +404,6 @@ internal sealed class WordCaptureService : IDisposable
         }
         finally
         {
-            if (SelectionClipboard.ShouldRestoreAfterSteal(stolen, seqWhenStolen))
-                SelectionClipboard.TryRestoreUnicodeText(previous);
-        }
-    }
-
-    private static string? StealSelectionText()
-    {
-        var previous = SelectionClipboard.SnapshotUnicodeText();
-        // Never wipe the clipboard before Ctrl+C — if the host ignores copy, wiping leaves paste broken.
-        // Never steal over non-text clipboard content we cannot put back.
-        if (!SelectionClipboard.CanSafelyProbeCopy(previous)) return null;
-
-        keybd_event(0x11, 0, 0, UIntPtr.Zero);
-        keybd_event(0x43, 0, 0, UIntPtr.Zero);
-        keybd_event(0x43, 0, 2, UIntPtr.Zero);
-        keybd_event(0x11, 0, 2, UIntPtr.Zero);
-
-        string? stolen = null;
-        uint seqWhenStolen = 0;
-        try
-        {
-            stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 12, sleepMs: 8, out seqWhenStolen);
-            return stolen;
-        }
-        finally
-        {
-            // Skip restore if the user copied something else while we were probing.
             if (SelectionClipboard.ShouldRestoreAfterSteal(stolen, seqWhenStolen))
                 SelectionClipboard.TryRestoreUnicodeText(previous);
         }
@@ -541,12 +463,6 @@ internal sealed class WordCaptureService : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     [DllImport("user32.dll")]
     private static extern uint GetDoubleClickTime();

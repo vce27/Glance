@@ -17,6 +17,25 @@ public class LangResolveTests
     public void DetectPrimaryLang(string text, string expected)
         => Assert.Equal(expected, TextScript.DetectPrimaryLang(text));
 
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("", 0)]
+    [InlineData("hello", 0)]
+    [InlineData("好", 1)]
+    [InlineData("内存管理", 4)]
+    [InlineData("轻量级实时内存管理应用程序，用于监控和清理计算机上的系统内存。", 29)]
+    public void CountCjk(string? text, int expected)
+        => Assert.Equal(expected, TextScript.CountCjk(text));
+
+    [Fact]
+    public void MainPage_side_pinyin_hides_after_eight_han_chars()
+    {
+        var src = TestSource.Fixture("MainPage.xaml.cs");
+        Assert.Contains("MaxSidePinyinHanChars = 8", src, StringComparison.Ordinal);
+        Assert.Contains("ShouldShowSidePinyin", src, StringComparison.Ordinal);
+        Assert.Contains("CountCjk", src, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Auto_preferred_zh_english_input_goes_to_zh()
     {

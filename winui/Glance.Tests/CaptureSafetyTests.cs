@@ -39,13 +39,47 @@ public class CaptureSafetyTests
     }
 
     [Fact]
-    public void Compare_off_must_keep_original_under_veil()
+    public void Compare_off_prefers_native_replace_over_white_veil()
     {
         var body = TestSource.MethodBody(TestSource.Fixture("CaptureOverlayForm.cs"), "void DrawTranslationInSelection");
         Assert.Contains("DrawImage(_screen", body, StringComparison.Ordinal);
+        Assert.Contains("NativeTextReplace.TryPaint", body, StringComparison.Ordinal);
+        // 白纱仅退路，不得作为首选盖满选区。
         Assert.Contains("FromArgb(210", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("FillPath(_cardFill", body, StringComparison.Ordinal);
+        var nativeAt = body.IndexOf("NativeTextReplace.TryPaint", StringComparison.Ordinal);
+        var veilAt = body.IndexOf("FromArgb(210", StringComparison.Ordinal);
+        Assert.True(nativeAt >= 0 && veilAt > nativeAt, "native replace must run before white veil fallback");
         Assert.DoesNotContain("FillPath(_whiteBrush", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Compare_card_samples_ink_and_prefers_above_like_youdao()
+    {
+        var src = TestSource.Fixture("CaptureOverlayForm.cs");
+        Assert.Contains("DrawCompareCard", src, StringComparison.Ordinal);
+        Assert.Contains("DrawFrostedGlassCard", src, StringComparison.Ordinal);
+        Assert.Contains("* 1.10f", src, StringComparison.Ordinal);
+        var palette = TestSource.MethodBody(
+            src,
+            "(Color Fill, Color Ink, Color Border, Color Shadow) SampleComparePalette");
+        Assert.Contains("NativeTextReplace.SampleInkOrContrast", palette, StringComparison.Ordinal);
+        var layout = TestSource.MethodBody(src, "Rectangle LayoutTranslationCard");
+        Assert.Contains("yAbove", layout, StringComparison.Ordinal);
+        var measure = TestSource.MethodBody(src, "int MeasureTranslationHeight");
+        Assert.Contains("SingleLine", measure, StringComparison.Ordinal);
+        Assert.Contains("_targetText.Trim().Length <= 24", measure, StringComparison.Ordinal);
+        Assert.Contains("GraphicsUnit.Pixel", src, StringComparison.Ordinal);
+        var width = TestSource.MethodBody(src, "int IdealCardWidth");
+        Assert.Contains("_selection.Width", width, StringComparison.Ordinal);
+        Assert.Contains("!IsThinCompareLine()", width, StringComparison.Ordinal);
+        Assert.DoesNotContain("480", width, StringComparison.Ordinal);
+        var toolbar = TestSource.MethodBody(src, "void LayoutToolbar");
+        Assert.Contains("stackBottom", toolbar, StringComparison.Ordinal);
+        Assert.Contains("IntersectsWith", toolbar, StringComparison.Ordinal);
+        var frost = TestSource.MethodBody(src, "void DrawFrostedGlassCard");
+        // Tip samples selection wallpaper — never blit source glyphs under the card.
+        Assert.Contains("SampleBackground", frost, StringComparison.Ordinal);
+        Assert.DoesNotContain("src.Width / 10", frost, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -54,7 +88,7 @@ public class CaptureSafetyTests
         var src = TestSource.Fixture("CaptureOverlayForm.cs");
         var body = TestSource.MethodBody(
             src,
-            "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection)");
+            "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection, Color? ink = null)");
         Assert.Contains("DrawPlainTranslation", body, StringComparison.Ordinal);
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
         Assert.Contains("!fillSelection", body, StringComparison.Ordinal);
@@ -80,25 +114,29 @@ public class CaptureSafetyTests
     {
         var body = TestSource.MethodBody(
             TestSource.Fixture("CaptureOverlayForm.cs"),
-            "void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin)");
+            "void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin, Color? ink = null)");
         Assert.Contains("TextRenderer.DrawText", body, StringComparison.Ordinal);
         Assert.Contains("WordBreak", body, StringComparison.Ordinal);
         Assert.DoesNotContain("EllipsisWord", body, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Capture_translate_mode_polishes_with_main_window_engine()
+    public void Capture_translate_shows_youdao_before_optional_polish()
     {
         var src = TestSource.Fixture("CaptureService.cs");
         Assert.Contains("polishTargets: mode == CaptureMode.Translate", src, StringComparison.Ordinal);
         Assert.Contains("CaptureTranslationPolish", src, StringComparison.Ordinal);
-        Assert.Contains("润色译文", src, StringComparison.Ordinal);
         Assert.Contains("LangResolve.Resolve(", src, StringComparison.Ordinal);
         Assert.Contains("TextTranslateEngine.Llm", src, StringComparison.Ordinal);
         Assert.Contains("BingTranslateClient", src, StringComparison.Ordinal);
-        // CopyText 只 OCR，不浪费一次文本翻译。
+        // 先 ShowTranslatedResult，再润色；不再卡「润色译文…」首屏。
         var body = TestSource.MethodBody(src, "TranslationResponse TranslateWhilePumping");
-        Assert.Contains("if (!polishTargets || ocr.Pairs.Count == 0)", body, StringComparison.Ordinal);
+        Assert.Contains("!polishTargets", body, StringComparison.Ordinal);
+        Assert.Contains("ShouldSkipPolish", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("润色译文", body, StringComparison.Ordinal);
+        var showAt = body.IndexOf("ShowTranslatedResult", StringComparison.Ordinal);
+        var polishAt = body.IndexOf("PolishWhilePumping", StringComparison.Ordinal);
+        Assert.True(showAt >= 0 && polishAt > showAt, "must paint Youdao result before polish");
     }
 
     [Fact]
@@ -109,15 +147,35 @@ public class CaptureSafetyTests
     }
 
     [Fact]
-    public void ApplyToMain_must_not_force_show_hidden_main_window()
+    public void Capture_restores_main_only_on_copy_send_to_main()
     {
         var src = TestSource.Fixture("AppServices.cs");
         var body = TestSource.MethodBody(src, "Task<CaptureSessionResult> BeginCaptureAsync");
-        Assert.Contains("showMainAfter = wasShown", body, StringComparison.Ordinal);
-        Assert.False(Regex.IsMatch(
+        // 默认 false：看完 overlay 不弹主窗；点复制 ApplyToMain 才 showMainAfter = true。
+        Assert.Contains("var showMainAfter = false", body, StringComparison.Ordinal);
+        Assert.Contains("showMainAfter = true", body, StringComparison.Ordinal);
+        Assert.True(Regex.IsMatch(
             body,
             @"ApplyToMain[\s\S]{0,400}?showMainAfter\s*=\s*true",
             RegexOptions.Multiline));
+        Assert.DoesNotContain("showMainAfter = wasShown", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MainWindow_snap_uses_tight_content_height()
+    {
+        var snap = TestSource.MethodBody(
+            TestSource.Fixture("MainWindow.xaml.cs"),
+            "public void SnapToContent");
+        Assert.Contains("MeasureTightContentHeight", snap, StringComparison.Ordinal);
+        Assert.Contains("AppTitleBar.Measure", snap, StringComparison.Ordinal);
+        Assert.DoesNotContain("double.PositiveInfinity", snap, StringComparison.Ordinal);
+        var page = TestSource.Fixture("MainPage.xaml.cs");
+        Assert.Contains("MeasureTightContentHeight", page, StringComparison.Ordinal);
+        Assert.Contains("FitDictListHeight", page, StringComparison.Ordinal);
+        Assert.Contains("ProbePaneTextHeight", page, StringComparison.Ordinal);
+        Assert.Contains("InputBox.Height = h", page, StringComparison.Ordinal);
+        Assert.Contains("OutputBox.Height = h", page, StringComparison.Ordinal);
     }
 
     [Fact]

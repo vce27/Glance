@@ -6,9 +6,10 @@
     xmlns:local="using:Glance.App"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    VerticalAlignment="Top"
     mc:Ignorable="d">
 
-    <Grid Padding="14,6,14,8" RowSpacing="8" VerticalAlignment="Top">
+    <Grid Padding="14,6,14,4" RowSpacing="6" VerticalAlignment="Top">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -118,20 +119,21 @@
             </Grid.ColumnDefinitions>
 
             <Border
-                MinHeight="96"
+                x:Name="InputPane"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
-                CornerRadius="8">
+                CornerRadius="8"
+                VerticalAlignment="Stretch">
                 <Grid Padding="12,10,10,6" RowSpacing="2">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="InputBox"
-                        MinHeight="48"
+                        MinHeight="32"
                         MaxHeight="160"
                         PlaceholderText="输入或粘贴要翻译的文本…"
                         Style="{StaticResource GlancePaneTextBoxStyle}"
@@ -196,24 +198,23 @@
             </Border>
 
             <Border
+                x:Name="OutputPane"
                 Grid.Column="1"
-                MinHeight="96"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
-                CornerRadius="8">
-                <Grid Padding="14,12,12,8" RowSpacing="4">
+                CornerRadius="8"
+                VerticalAlignment="Stretch">
+                <Grid Padding="12,10,10,6" RowSpacing="2">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="OutputBox"
-                        MaxHeight="220"
-                        MinHeight="48"
-                        FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
-                        FontSize="17"
+                        MaxHeight="160"
+                        MinHeight="32"
                         IsReadOnly="True"
                         PlaceholderText=""
                         Style="{StaticResource GlancePaneTextBoxStyle}">
@@ -266,7 +267,7 @@
             </Border>
         </Grid>
 
-        <!-- Dictionary: compact sense rows + alternatives -->
+        <!-- Dictionary: compact sense rows — size to content, no leftover empty card. -->
         <Border
             x:Name="DictPanel"
             Grid.Row="2"
@@ -275,6 +276,7 @@
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="1"
             CornerRadius="8"
+            VerticalAlignment="Top"
             Visibility="Collapsed">
             <StackPanel Spacing="4">
                 <TextBlock
@@ -283,7 +285,16 @@
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     TextWrapping="NoWrap"
                     Visibility="Collapsed" />
-                <ItemsControl x:Name="DictSenseList" Visibility="Collapsed">
+                <ItemsControl
+                    x:Name="DictSenseList"
+                    VerticalAlignment="Top"
+                    Visibility="Collapsed">
+                    <!-- ItemsStackPanel can reserve a tall viewport; StackPanel hugs rows. -->
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="local:DictSenseRow">
                             <Grid ColumnSpacing="8" Margin="0,1">

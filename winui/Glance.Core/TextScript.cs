@@ -11,6 +11,16 @@ public static class TextScript
         return false;
     }
 
+    /// <summary>Count of CJK ideographs (用于主窗旁注拼音长度门槛).</summary>
+    public static int CountCjk(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var n = 0;
+        foreach (var ch in text)
+            if (IsCjk(ch)) n++;
+        return n;
+    }
+
     /// <summary>
     /// Youdao-like primary language for 英汉互译: Chinese vs English.
     /// Weights CJK vs Latin letters; light Chinese mixed into English still counts as Chinese

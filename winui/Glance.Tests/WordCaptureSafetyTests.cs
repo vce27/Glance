@@ -41,18 +41,27 @@ public class WordCaptureSafetyTests
     }
 
     [Fact]
-    public void Steal_and_WmCopy_must_not_empty_clipboard_before_probe()
+    public void WmCopy_must_not_empty_clipboard_before_probe()
     {
         var src = ServiceSource();
-        var steal = TestSource.MethodBody(src, "string? StealSelectionText");
         var wm = TestSource.MethodBody(src, "string? TryCopyViaWmCopy");
 
-        Assert.DoesNotContain("EmptyClipboard(", steal, StringComparison.Ordinal);
         Assert.DoesNotContain("EmptyClipboard(", wm, StringComparison.Ordinal);
-        Assert.Contains("CanSafelyProbeCopy", steal, StringComparison.Ordinal);
         Assert.Contains("CanSafelyProbeCopy", wm, StringComparison.Ordinal);
-        Assert.Contains("ShouldRestoreAfterSteal", steal, StringComparison.Ordinal);
         Assert.Contains("ShouldRestoreAfterSteal", wm, StringComparison.Ordinal);
+        Assert.Contains("IsOwnProcessWindow", wm, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Capture_must_not_synthesize_ctrl_c()
+    {
+        var src = ServiceSource();
+        Assert.DoesNotContain("keybd_event", src, StringComparison.Ordinal);
+        Assert.DoesNotContain("StealSelectionText", src, StringComparison.Ordinal);
+        var capture = TestSource.MethodBody(src, "void TryCapture");
+        Assert.Contains("IsOwnProcessWindow", capture, StringComparison.Ordinal);
+        Assert.Contains("UiaSelectionReader.TryRead", capture, StringComparison.Ordinal);
+        Assert.Contains("TryCopyViaWmCopy", capture, StringComparison.Ordinal);
     }
 
     [Fact]

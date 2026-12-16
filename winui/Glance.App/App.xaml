@@ -162,7 +162,8 @@
                 <Setter Property="FontSize" Value="15" />
                 <Setter Property="AcceptsReturn" Value="True" />
                 <Setter Property="TextWrapping" Value="Wrap" />
-                <Setter Property="MinHeight" Value="72" />
+                <!-- Keep short words compact; MaxHeight on each pane still allows long text. -->
+                <Setter Property="MinHeight" Value="28" />
                 <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
                 <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
             </Style>

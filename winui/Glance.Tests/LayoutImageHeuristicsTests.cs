@@ -148,7 +148,7 @@ public class LayoutImageHeuristicsTests
     public void MultiEntry_draw_and_measure_both_use_ShouldSkip()
     {
         var src = TestSource.Fixture("CaptureOverlayForm.cs");
-        var draw = TestSource.MethodBody(src, "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection)");
+        var draw = TestSource.MethodBody(src, "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection, Color? ink = null)");
         var measure = TestSource.MethodBody(src, "int MeasureTranslationHeight");
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", draw, StringComparison.Ordinal);
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", measure, StringComparison.Ordinal);

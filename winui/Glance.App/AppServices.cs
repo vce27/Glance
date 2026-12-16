@@ -440,7 +440,9 @@ public sealed class AppServices
 
         ReportStatus(mode == CaptureMode.CopyText ? "识别中…" : "截屏翻译中…");
         var wasShown = MainWindowShown;
-        var showMainAfter = wasShown;
+        // 默认不抢回主窗：看完 overlay 译文应回到原页面。
+        // 点复制/送入主窗则始终弹出主窗填入结果。
+        var showMainAfter = false;
         var pinned = false;
         try
         {
@@ -463,11 +465,10 @@ public sealed class AppServices
             }
             else if (result.ApplyToMain)
             {
-                // Fill the main pane when asked, but never yank a tray/hidden window forward.
-                showMainAfter = wasShown;
+                showMainAfter = true;
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
-                    ? (wasShown ? "已送入主窗口（未识别到原文）" : "未识别到文字")
-                    : (wasShown ? "已送入主窗口（可点朗读）" : "已复制识别文字"));
+                    ? "已送入主窗口（未识别到原文）"
+                    : "已送入主窗口（可点朗读）");
             }
             else if (result.Cancelled)
                 ReportStatus("");

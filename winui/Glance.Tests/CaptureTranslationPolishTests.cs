@@ -12,6 +12,48 @@ public class CaptureTranslationPolishTests
     // ── PreferPerRegion ──────────────────────────────────────
 
     [Fact]
+    public void ShouldSkipPolish_short_ui_with_youdao_target()
+    {
+        Assert.True(CaptureTranslationPolish.ShouldSkipPolish(
+        [
+            new TranslationPair { Source = "Sidebar design inconsistency", Target = "侧边栏设计不一致" },
+        ]));
+    }
+
+    [Fact]
+    public void ShouldSkipPolish_readme_tagline_skips_for_speed()
+    {
+        // Craft Anything 一类一行文案：有道已够用，不再干等 Bing。
+        Assert.True(CaptureTranslationPolish.ShouldSkipPolish(
+        [
+            new TranslationPair
+            {
+                Source = "Craft Anything: understand how any software works, and craft your own.",
+                Target = "打造一切：理解任何软件的工作原理，并打造你自己的。",
+            },
+        ]));
+    }
+
+    [Fact]
+    public void ShouldSkipPolish_long_sentence_still_polishes()
+    {
+        var longSrc = new string('a', CaptureTranslationPolish.SkipPolishMaxSourceChars + 20);
+        Assert.False(CaptureTranslationPolish.ShouldSkipPolish(
+        [
+            new TranslationPair { Source = longSrc, Target = "旧译" },
+        ]));
+    }
+
+    [Fact]
+    public void ShouldSkipPolish_missing_target_must_polish()
+    {
+        Assert.False(CaptureTranslationPolish.ShouldSkipPolish(
+        [
+            new TranslationPair { Source = "Hello", Target = "" },
+        ]));
+    }
+
+    [Fact]
     public void PreferPerRegion_two_boxed_sources()
     {
         var pairs = new List<TranslationPair>

@@ -48,7 +48,8 @@ public sealed class TranslatorSettings
     /// <summary>Check GitHub for Velopack updates after startup (download only when user installs).</summary>
     public bool AutoCheckUpdates { get; set; } = true;
     /// <summary>Show translation compare card under the screenshot selection.</summary>
-    public bool ShowCompareOverlay { get; set; } = true;
+    /// <summary>对比开：原文+有道同款白气泡（同高/同墨色）；关：选区内原地换字。默认关。</summary>
+    public bool ShowCompareOverlay { get; set; } = false;
     /// <summary>Select text in other apps to show a dictionary popup (划词取词).</summary>
     public bool WordCaptureEnabled { get; set; } = true;
     /// <summary>How划词 results appear after a selection.</summary>
