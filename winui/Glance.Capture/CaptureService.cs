@@ -246,6 +246,8 @@ public sealed class CaptureService
         PumpUntilDone(overlay, pulse, task, linked, ct);
 
         var ocr = task.GetAwaiter().GetResult();
+        // 有道/机翻常丢行首 •；按原文回填后再上屏。
+        ocr = WithPreservedListMarkers(ocr);
         if (!polishTargets)
             return ocr;
 
@@ -258,7 +260,8 @@ public sealed class CaptureService
 
         try
         {
-            var polished = PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct);
+            var polished = WithPreservedListMarkers(
+                PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct));
             if (overlay.IsDisposed || !overlay.IsShowingResult)
                 return ocr;
             // 用户已在看有道结果；润色好了再悄悄换上。
@@ -333,6 +336,13 @@ public sealed class CaptureService
             return null;
         }
     }
+
+    private static TranslationResponse WithPreservedListMarkers(TranslationResponse response)
+        => new()
+        {
+            RenderedImageBase64 = response.RenderedImageBase64,
+            Pairs = CaptureTranslationPolish.PreserveListMarkersOnPairs(response.Pairs),
+        };
 
     private static void PumpUntilDone(
         CaptureOverlayForm overlay,

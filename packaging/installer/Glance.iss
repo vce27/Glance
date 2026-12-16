@@ -1,5 +1,6 @@
+; ARCHIVED — CI now builds packaging/Glance.Setup (Watt-style WinUI shell) via packaging/build-setup.ps1.
 ; Outer installer: directory picker UI, then silent Velopack install (keeps auto-update).
-; Build (CI): iscc /DMyAppVersion=x.y.z /DVelopackSetup=...\Glance-win-VelopackSetup.exe Glance.iss
+; Build (legacy): iscc /DMyAppVersion=x.y.z /DVelopackSetup=...\Glance-win-VelopackSetup.exe Glance.iss
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"

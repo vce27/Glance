@@ -1,8 +1,22 @@
 # 安装说明
 
-本安装程序会让你选择安装目录，然后由 Velopack 完成实际部署（支持应用内自动更新）。
+公开安装包 `Glance-win-Setup.exe` 是 Watt 风格的 WinUI 安装向导（[`../Glance.Setup`](../Glance.Setup)），内部仍调用 Velopack 静默安装以保留应用内自动更新。
+
+## 行为
 
 - 默认目录：`%LOCALAPPDATA%\Glance`
-- 也可选任意文件夹（例如 `D:\Apps\Glance`）；选 Program Files 时会提示管理员权限
-- 卸载：设置 → 应用 → Glance，或删除安装目录后清理开始菜单快捷方式
-- 设置数据仍保存在 `%APPDATA%\com.harukaon.glance\`
+- 可更改安装位置（选中的文件夹下会再建 `Glance`）
+- 可选创建桌面快捷方式；开始菜单快捷方式总会创建
+- 仅为当前用户安装，无需管理员权限
+- 设置数据仍在 `%APPDATA%\com.harukaon.glance\`
+
+## 本地打包
+
+先打出 Velopack 内层安装包，再包外壳：
+
+```powershell
+# … publish Glance.App + vpk pack → artifacts/velopack/Glance-win-VelopackSetup.exe
+.\packaging\build-setup.ps1 -Version 0.0.38 -VelopackSetup artifacts\velopack\Glance-win-VelopackSetup.exe
+```
+
+旧的 Inno Setup 脚本 `Glance.iss` 仅作存档，CI 已不再使用。

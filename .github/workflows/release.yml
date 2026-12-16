@@ -87,36 +87,19 @@ jobs:
             --outputDir artifacts/velopack `
             --runtime win-x64
 
-          # Keep Velopack payload; outer Inno Setup will be the public installer.
+          # Keep Velopack payload; outer Glance.Setup (Watt-style UI) wraps it.
           Move-Item 'artifacts/velopack/Glance-win-Setup.exe' 'artifacts/velopack/Glance-win-VelopackSetup.exe' -Force
           Get-ChildItem artifacts/velopack | Format-Table Name, Length
 
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-          $iscc = @(
-            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup' }
-          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & $iscc /? | Select-Object -First 3
-
-      - name: Build Setup (Inno + choose directory)
+      - name: Build Setup (Watt-style WinUI shell)
         shell: pwsh
         run: |
           $ver = '${{ steps.ver.outputs.version }}'
           $inner = (Resolve-Path 'artifacts/velopack/Glance-win-VelopackSetup.exe').Path
-          $icon = (Resolve-Path 'winui/Glance.App/Assets/AppIcon.ico').Path
           New-Item -ItemType Directory -Force -Path artifacts/release | Out-Null
-          & $env:ISCC `
-            "/DMyAppVersion=$ver" `
-            "/DVelopackSetup=$inner" `
-            "/DMyAppIcon=$icon" `
-            'packaging/installer/Glance.iss'
+          & .\packaging\build-setup.ps1 -Version $ver -VelopackSetup $inner -OutDir artifacts\release
           if (-not (Test-Path 'artifacts/release/Glance-win-Setup.exe')) {
-            throw 'Inno did not produce artifacts/release/Glance-win-Setup.exe'
+            throw 'Glance.Setup did not produce artifacts/release/Glance-win-Setup.exe'
           }
           Copy-Item "artifacts/velopack/Glance-$ver-full.nupkg" 'artifacts/release/' -Force
           Copy-Item 'artifacts/velopack/releases.win.json' 'artifacts/release/' -Force

@@ -60,16 +60,28 @@ internal static class NativeTextReplace
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
+        var joined = string.IsNullOrWhiteSpace(fallbackText)
+            ? string.Join("", regions.Select(r => r.Text))
+            : fallbackText.Trim();
+
+        // 长文/多框：整块换行绘制。按 OCR 小框塞字号会细到看不见。
+        if (ShouldPaintAsSingleBlock(regions, joined))
+        {
+            PaintSingleBlock(g, screen, selection, joined, fontFamily);
+            return true;
+        }
+
         foreach (var region in regions)
         {
             var box = region.Box;
             if (box.Width < 4 || box.Height < 4) continue;
 
             var bg = SampleBackground(screen, selection, box);
-            var fg = SampleInkOrContrast(screen, box, bg);
+            var fg = EnsureContrast(SampleInkOrContrast(screen, box, bg), bg);
 
-            // 略放大抹除范围，盖住抗锯齿描边。
-            var erase = Rectangle.Inflate(box, 1, 1);
+            // 放大抹除：中文抗锯齿描边比 +1 宽，抹不干净会留下「墨块」。
+            var pad = Math.Clamp(Math.Max(box.Height / 6, 2), 2, 8);
+            var erase = Rectangle.Inflate(box, pad, Math.Max(2, pad / 2));
             erase = Rectangle.Intersect(selection, erase);
             if (erase.Width <= 0 || erase.Height <= 0) erase = box;
 
@@ -82,10 +94,66 @@ internal static class NativeTextReplace
         return true;
     }
 
+    /// <summary>Long / multi-box copy must not be micro-fitted into OCR crumbs.</summary>
+    public static bool ShouldPaintAsSingleBlock(IReadOnlyList<Region> regions, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var t = text.Trim();
+        if (t.Length >= 36) return true;
+        if (Glance.Core.TextScript.CountCjk(t) >= 20) return true;
+        if (regions.Count >= 2 && t.Length >= 18) return true;
+        if (regions.Count > 0)
+        {
+            var avgH = regions.Average(r => r.Box.Height);
+            if (avgH < 16 && t.Length > 12) return true;
+        }
+        return false;
+    }
+
+    public static void PaintSingleBlock(
+        Graphics g,
+        Bitmap screen,
+        Rectangle selection,
+        string text,
+        FontFamily fontFamily)
+    {
+        var probe = Rectangle.Inflate(selection, -Math.Max(8, selection.Width / 8), -Math.Max(4, selection.Height / 6));
+        if (probe.Width < 8 || probe.Height < 8) probe = selection;
+        var bg = SampleBackground(screen, selection, probe);
+        var fg = Contrasting(bg);
+
+        var erase = Rectangle.Intersect(selection, Rectangle.Inflate(selection, -1, -1));
+        if (erase.Width > 0 && erase.Height > 0)
+        {
+            using var brush = new SolidBrush(bg);
+            g.FillRectangle(brush, erase);
+        }
+
+        var pad = Math.Clamp(Math.Min(selection.Width, selection.Height) / 20, 4, 10);
+        var textRect = Rectangle.Inflate(selection, -pad, -pad);
+        if (textRect.Width < 8 || textRect.Height < 8) textRect = selection;
+
+        var px = FitWrappedFontSize(g, text, fontFamily, textRect);
+        using var font = new Font(fontFamily, px, FontStyle.Regular, GraphicsUnit.Pixel);
+        TextRenderer.DrawText(
+            g,
+            text,
+            font,
+            textRect,
+            fg,
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+    }
+
+    public static Color EnsureContrast(Color fg, Color bg)
+    {
+        if (Math.Abs(Luma(fg) - Luma(bg)) >= 0.40f)
+            return fg;
+        return Contrasting(bg);
+    }
+
     public static Color SampleBackground(Bitmap bmp, Rectangle selection, Rectangle textBox)
     {
-        long r = 0, g = 0, b = 0;
-        var n = 0;
+        var samples = new List<Color>(64);
 
         void Acc(int x, int y)
         {
@@ -93,9 +161,7 @@ internal static class NativeTextReplace
             // Prefer samples outside the glyph box (wallpaper / UI chrome).
             if (textBox.Contains(x, y)) return;
             if (!selection.Contains(x, y)) return;
-            var c = bmp.GetPixel(x, y);
-            r += c.R; g += c.G; b += c.B;
-            n++;
+            samples.Add(bmp.GetPixel(x, y));
         }
 
         // Ring just outside the text box.
@@ -118,21 +184,78 @@ internal static class NativeTextReplace
         Acc(selection.Left + 2, selection.Bottom - 3);
         Acc(selection.Right - 3, selection.Bottom - 3);
 
-        if (n == 0)
+        // Sparse fill of selection (still outside glyph box) — stabilizes white cards on dark pages.
+        var stepX = Math.Max(2, selection.Width / 10);
+        var stepY = Math.Max(2, selection.Height / 6);
+        for (var y = selection.Top + 1; y < selection.Bottom; y += stepY)
+        for (var x = selection.Left + 1; x < selection.Right; x += stepX)
+            Acc(x, y);
+
+        if (samples.Count == 0)
         {
             // Last resort: average a few pixels from the box edge itself.
             for (var x = textBox.Left; x < textBox.Right; x += 3)
             {
                 if (x < 0 || x >= bmp.Width) continue;
                 if (textBox.Top >= 0 && textBox.Top < bmp.Height)
-                {
-                    var c = bmp.GetPixel(x, textBox.Top);
-                    r += c.R; g += c.G; b += c.B; n++;
-                }
+                    samples.Add(bmp.GetPixel(x, textBox.Top));
             }
         }
 
-        if (n == 0) return Color.FromArgb(32, 32, 36);
+        if (samples.Count == 0)
+            return EstimateSelectionWallpaper(bmp, selection);
+
+        return RobustAverage(samples, EstimateSelectionWallpaper(bmp, selection));
+    }
+
+    /// <summary>
+    /// Drop luma outliers (e.g. dark page chrome next to a white card) so erase never
+    /// paints a black blotch on light UI.
+    /// </summary>
+    public static Color RobustAverage(IReadOnlyList<Color> samples, Color fallback)
+    {
+        if (samples.Count == 0) return fallback;
+
+        var lumas = new float[samples.Count];
+        for (var i = 0; i < samples.Count; i++)
+            lumas[i] = Luma(samples[i]);
+        Array.Sort(lumas);
+        var median = lumas[lumas.Length / 2];
+
+        long r = 0, g = 0, b = 0;
+        var n = 0;
+        for (var i = 0; i < samples.Count; i++)
+        {
+            var c = samples[i];
+            if (Math.Abs(Luma(c) - median) > 0.28f) continue;
+            r += c.R; g += c.G; b += c.B;
+            n++;
+        }
+
+        if (n == 0) return fallback;
+        return Color.FromArgb((int)(r / n), (int)(g / n), (int)(b / n));
+    }
+
+    /// <summary>Selection-wide wallpaper guess — never a hard-coded near-black.</summary>
+    public static Color EstimateSelectionWallpaper(Bitmap bmp, Rectangle selection)
+    {
+        if (selection.Width < 2 || selection.Height < 2)
+            return Color.FromArgb(245, 245, 245);
+
+        long r = 0, g = 0, b = 0;
+        var n = 0;
+        var stepX = Math.Max(1, selection.Width / 12);
+        var stepY = Math.Max(1, selection.Height / 8);
+        for (var y = selection.Top; y < selection.Bottom; y += stepY)
+        for (var x = selection.Left; x < selection.Right; x += stepX)
+        {
+            if (x < 0 || y < 0 || x >= bmp.Width || y >= bmp.Height) continue;
+            var c = bmp.GetPixel(x, y);
+            r += c.R; g += c.G; b += c.B;
+            n++;
+        }
+
+        if (n == 0) return Color.FromArgb(245, 245, 245);
         return Color.FromArgb((int)(r / n), (int)(g / n), (int)(b / n));
     }
 
@@ -168,15 +291,15 @@ internal static class NativeTextReplace
     public static float FitFontSize(Graphics g, string text, FontFamily family, Rectangle box)
     {
         if (string.IsNullOrEmpty(text) || box.Width < 4 || box.Height < 4)
-            return 10f;
+            return 12f;
 
-        var maxByHeight = Math.Max(9f, box.Height * 0.92f);
+        var maxByHeight = Math.Max(12f, box.Height * 0.88f);
         var hi = Math.Min(42f, maxByHeight);
-        var lo = 8f;
+        var lo = 11f;
         var best = lo;
         var format = new StringFormat(StringFormat.GenericTypographic)
         {
-            Alignment = StringAlignment.Center,
+            Alignment = StringAlignment.Near,
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoClip,
         };
@@ -197,7 +320,36 @@ internal static class NativeTextReplace
             }
         }
 
-        return Math.Clamp(best, 8f, maxByHeight);
+        return Math.Clamp(best, 11f, maxByHeight);
+    }
+
+    public static float FitWrappedFontSize(Graphics g, string text, FontFamily family, Rectangle box)
+    {
+        if (string.IsNullOrEmpty(text) || box.Width < 8 || box.Height < 8)
+            return 13f;
+
+        const TextFormatFlags flags =
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding;
+        var lo = 12f;
+        var hi = Math.Min(22f, Math.Max(13f, box.Height * 0.22f));
+        var best = lo;
+        for (var i = 0; i < 10; i++)
+        {
+            var mid = (lo + hi) / 2f;
+            using var font = new Font(family, mid, FontStyle.Regular, GraphicsUnit.Pixel);
+            var size = TextRenderer.MeasureText(g, text, font, new Size(box.Width, int.MaxValue), flags);
+            if (size.Height <= box.Height && size.Width <= box.Width + 4)
+            {
+                best = mid;
+                lo = mid;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return Math.Clamp(best, 12f, 22f);
     }
 
     private static void DrawFitted(
@@ -205,14 +357,16 @@ internal static class NativeTextReplace
     {
         var px = FitFontSize(g, text, family, box);
         using var font = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
-        using var brush = new SolidBrush(fg);
-        using var format = new StringFormat(StringFormat.GenericTypographic)
-        {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-            Trimming = StringTrimming.EllipsisCharacter,
-            FormatFlags = StringFormatFlags.NoClip,
-        };
-        g.DrawString(text, font, brush, box, format);
+        TextRenderer.DrawText(
+            g,
+            text,
+            font,
+            box,
+            fg,
+            TextFormatFlags.VerticalCenter
+                | TextFormatFlags.HorizontalCenter
+                | TextFormatFlags.EndEllipsis
+                | TextFormatFlags.NoPadding
+                | TextFormatFlags.NoPrefix);
     }
 }

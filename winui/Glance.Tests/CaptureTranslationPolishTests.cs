@@ -115,6 +115,20 @@ public class CaptureTranslationPolishTests
     }
 
     [Fact]
+    public void JoinOcrSources_list_markers_use_newlines()
+    {
+        var pairs = new List<TranslationPair>
+        {
+            new() { Source = "System monitor" },
+            new() { Source = "• New memory option" },
+            new() { Source = "• Cores per row" },
+        };
+        Assert.Equal(
+            "System monitor\n• New memory option\n• Cores per row",
+            CaptureTranslationPolish.JoinOcrSources(pairs));
+    }
+
+    [Fact]
     public void JoinOcrSources_cjk_no_space()
     {
         var pairs = new List<TranslationPair>
@@ -227,6 +241,96 @@ public class CaptureTranslationPolishTests
         Assert.Equal(2, next.Pairs.Count);
         Assert.Equal("新A", next.Pairs[0].Target);
         Assert.Equal("旧B", next.Pairs[1].Target);
+    }
+
+    [Fact]
+    public void ApplyPerRegionTargets_restores_bullet_from_source()
+    {
+        var response = new TranslationResponse
+        {
+            Pairs =
+            [
+                new TranslationPair { Source = "System monitor", Target = "系统监视器" },
+                new TranslationPair
+                {
+                    Source = "• New \"Memory and drives\" option",
+                    Target = "系统监视器新增“内存和驱动器”选项",
+                },
+            ],
+        };
+
+        var next = CaptureTranslationPolish.ApplyPerRegionTargets(
+            response,
+            [null, "系统监视器新增“存储和驱动器”选项"]);
+        Assert.Equal("系统监视器", next.Pairs[0].Target);
+        Assert.Equal("• 系统监视器新增“存储和驱动器”选项", next.Pairs[1].Target);
+    }
+
+    // ── PreserveListMarkers ──────────────────────────────────
+
+    [Fact]
+    public void PreserveListMarkers_aligned_lines_restore_bullets()
+    {
+        var source =
+            "System monitor\n" +
+            "• New memory option\n" +
+            "• Cores per row";
+        var target =
+            "系统监视器\n" +
+            "系统监视器新增内存选项\n" +
+            "每行核心数可设置";
+        var next = CaptureTranslationPolish.PreserveListMarkers(source, target);
+        Assert.Equal(
+            "系统监视器\n• 系统监视器新增内存选项\n• 每行核心数可设置",
+            next);
+    }
+
+    [Fact]
+    public void PreserveListMarkers_keeps_existing_bullet()
+    {
+        Assert.Equal(
+            "• 已有列表符",
+            CaptureTranslationPolish.PreserveListMarkers("• Hello", "• 已有列表符"));
+    }
+
+    [Fact]
+    public void PreserveListMarkers_dash_marker()
+    {
+        Assert.Equal(
+            "- 中文项",
+            CaptureTranslationPolish.PreserveListMarkers("- English item", "中文项"));
+    }
+
+    [Fact]
+    public void PreserveListMarkers_no_marker_unchanged()
+    {
+        Assert.Equal(
+            "普通译文",
+            CaptureTranslationPolish.PreserveListMarkers("Plain source", "普通译文"));
+    }
+
+    [Fact]
+    public void PreserveListMarkersOnPairs_title_then_bullets()
+    {
+        var pairs = CaptureTranslationPolish.PreserveListMarkersOnPairs(
+        [
+            new TranslationPair { Source = "System monitor", Target = "系统监视器" },
+            new TranslationPair
+            {
+                Source = "• New \"Memory and drives\" option for the system monitor",
+                Target = "系统监视器新增“存储和驱动器”选项",
+            },
+            new TranslationPair
+            {
+                Source = "• The system monitor's \"Cores per matrix row\" can be set",
+                Target = "系统监视器的“每矩阵行核心数”可以设置",
+            },
+        ]);
+
+        Assert.Equal("系统监视器", pairs[0].Target);
+        Assert.StartsWith("• ", pairs[1].Target);
+        Assert.StartsWith("• ", pairs[2].Target);
+        Assert.Contains("存储和驱动器", pairs[1].Target, StringComparison.Ordinal);
     }
 
     [Fact]
