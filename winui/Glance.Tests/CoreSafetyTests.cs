@@ -141,6 +141,8 @@ public class CoreSafetyTests
         var dl = File.ReadAllText(dlPath);
         Assert.Contains("RangeHeaderValue", dl, StringComparison.Ordinal);
         Assert.Contains("TryDownloadParallelAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("TryDownloadResumableAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("RaceRankUrlsAsync", dl, StringComparison.Ordinal);
         Assert.Contains("GitHubDownloadUrls.Candidates", dl, StringComparison.Ordinal);
         Assert.Contains("base.DownloadFile", dl, StringComparison.Ordinal);
     }

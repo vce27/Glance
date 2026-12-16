@@ -6,11 +6,16 @@ namespace Glance.Core;
 /// </summary>
 public static class GitHubDownloadUrls
 {
-    /// <summary>Ordered by measured CN reachability (ghfast ≫ others).</summary>
+    /// <summary>
+    /// CN GitHub mirrors. Final order is decided at download time by concurrent probe race;
+    /// this list is only the candidate set (BrimDeck-style gh-proxy included).
+    /// </summary>
     public static readonly string[] MirrorPrefixes =
     [
         "https://ghfast.top/",
         "https://ghproxy.net/",
+        "https://mirror.ghproxy.com/",
+        "https://gh-proxy.com/",
     ];
 
     public static bool IsGitHubHost(string url)

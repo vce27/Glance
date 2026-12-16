@@ -39,15 +39,27 @@ public class UpdateDownloadMirrorTests
     }
 
     [Fact]
-    public void Source_contract_download_uses_mirrors_and_range()
+    public void Source_contract_download_uses_mirrors_race_and_resume()
     {
         var dl = TestSource.Fixture("MultiThreadFileDownloader.cs");
         Assert.Contains("GitHubDownloadUrls.Candidates", dl, StringComparison.Ordinal);
-        Assert.Contains("PickDownloadUrlsAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("RaceRankUrlsAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("TryDownloadResumableAsync", dl, StringComparison.Ordinal);
+        Assert.Contains(".partial", dl, StringComparison.Ordinal);
         Assert.Contains("RangeHeaderValue", dl, StringComparison.Ordinal);
         Assert.Contains("server ignored Range", dl, StringComparison.Ordinal);
+        Assert.Contains("Task.WhenAll", dl, StringComparison.Ordinal);
 
         var upd = TestSource.Fixture("AppUpdateService.cs");
         Assert.Contains("GitHubDownloadUrls.Candidates", upd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Candidates_include_gh_proxy_family()
+    {
+        var url = "https://github.com/vce27/Glance/releases/download/v0.0.39/Glance-0.0.39-full.nupkg";
+        var list = GitHubDownloadUrls.Candidates(url);
+        Assert.Contains(list, u => u.StartsWith("https://gh-proxy.com/", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(list, u => u.StartsWith("https://mirror.ghproxy.com/", StringComparison.OrdinalIgnoreCase));
     }
 }
