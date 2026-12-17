@@ -143,11 +143,11 @@
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="Padding" Value="0" />
-                <Setter Property="Width" Value="26" />
-                <Setter Property="Height" Value="26" />
-                <Setter Property="MinWidth" Value="26" />
-                <Setter Property="MinHeight" Value="26" />
-                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="MinWidth" Value="32" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="CornerRadius" Value="6" />
                 <Setter Property="HorizontalAlignment" Value="Center" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="Template" Value="{StaticResource GlanceGhostIconButtonTemplate}" />
@@ -162,8 +162,8 @@
                 <Setter Property="FontSize" Value="15" />
                 <Setter Property="AcceptsReturn" Value="True" />
                 <Setter Property="TextWrapping" Value="Wrap" />
-                <!-- Empty / short copy keeps a fixed comfortable pane; MaxHeight still caps long text. -->
-                <Setter Property="MinHeight" Value="96" />
+                <!-- Short text: hug content; long text still grows up to MaxHeight. -->
+                <Setter Property="MinHeight" Value="56" />
                 <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto" />
                 <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
             </Style>
@@ -255,11 +255,11 @@
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
                 <Setter Property="BorderThickness" Value="0" />
                 <Setter Property="Padding" Value="0" />
-                <Setter Property="Width" Value="26" />
-                <Setter Property="Height" Value="26" />
-                <Setter Property="MinWidth" Value="26" />
-                <Setter Property="MinHeight" Value="26" />
-                <Setter Property="CornerRadius" Value="13" />
+                <Setter Property="Width" Value="32" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="MinWidth" Value="32" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="CornerRadius" Value="16" />
                 <Setter Property="HorizontalAlignment" Value="Center" />
                 <Setter Property="VerticalAlignment" Value="Center" />
                 <Setter Property="Template" Value="{StaticResource GlanceToggleIconTemplate}" />

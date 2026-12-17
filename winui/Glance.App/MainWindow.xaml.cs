@@ -16,6 +16,7 @@ public sealed partial class MainWindow : Window
         Title = "Glance";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        AppTitleBar.BackRequested += (_, _) => NavigateHome();
         try { AppWindow.SetIcon(AppIconLoader.IconPath); } catch { /* optional */ }
 
         SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
@@ -72,41 +73,64 @@ public sealed partial class MainWindow : Window
             widthPx = compactW;
         var widthDip = widthPx / scale;
 
-        AppTitleBar.InvalidateMeasure();
-        AppTitleBar.Measure(new Size(widthDip, 200));
-        var titleH = AppTitleBar.DesiredSize.Height;
+        // Prefer laid-out ActualHeight once available — DesiredSize under a tall constraint
+        // can overshoot and leave empty client area under the page.
+        var titleH = AppTitleBar.ActualHeight > 1
+            ? AppTitleBar.ActualHeight
+            : AppTitleBar.DesiredSize.Height;
         if (titleH < 1)
-            titleH = AppTitleBar.ActualHeight > 0 ? AppTitleBar.ActualHeight : 40;
+        {
+            AppTitleBar.InvalidateMeasure();
+            AppTitleBar.Measure(new Size(widthDip, 200));
+            titleH = AppTitleBar.DesiredSize.Height;
+            if (titleH < 1) titleH = 40;
+        }
 
-        // Sum visible MainPage rows — don't trust Page.DesiredSize (TextBox/ItemsControl inflate).
+        // MainPage analytical/clamped measure — never trust Page.DesiredSize (TextBox inflate).
         double pageH;
         if (RootFrame.Content is MainPage page)
             pageH = page.MeasureTightContentHeight(widthDip);
         else if (RootFrame.Content is FrameworkElement pageEl)
         {
             pageEl.InvalidateMeasure();
-            pageEl.Measure(new Size(widthDip, 1200));
+            pageEl.Measure(new Size(widthDip, double.PositiveInfinity));
             pageH = pageEl.DesiredSize.Height;
         }
         else
         {
             root.InvalidateMeasure();
-            root.Measure(new Size(widthDip, 1200));
+            root.Measure(new Size(widthDip, double.PositiveInfinity));
             pageH = Math.Max(0, root.DesiredSize.Height - titleH);
+        }
+
+        // Prefer laid-out page height once arrange has happened.
+        if (RootFrame.Content is MainPage mainPage)
+        {
+            try { root.UpdateLayout(); } catch { /* ignore */ }
+            var laidOut = mainPage.LaidOutContentHeight;
+            if (laidOut > 40)
+                pageH = Math.Min(pageH, laidOut);
         }
 
         var heightDip = titleH + pageH;
         if (heightDip <= 0) return;
 
         var w = Math.Max(480, widthPx);
-        var h = Math.Max(140, (int)Math.Ceiling(heightDip * scale));
+        var desiredClientPx = Math.Max(140, (int)Math.Ceiling(heightDip * scale));
+        // WinUI bug: with ExtendsContentIntoTitleBar, ResizeClient adds TitleBar.Height again.
+        // Request (desired - titleBarPx) so the resulting ClientSize matches desiredClientPx.
+        // https://github.com/microsoft/microsoft-ui-xaml/issues/9529
+        var titleBarPx = AppWindow.TitleBar.Height;
+        if (titleBarPx < 1)
+            titleBarPx = (int)Math.Ceiling(titleH * scale);
+        var requestPx = Math.Max(100, desiredClientPx - titleBarPx);
         try
         {
-            AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(w, h));
+            AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(w, requestPx));
         }
         catch
         {
-            AppWindow.Resize(new Windows.Graphics.SizeInt32(w, h));
+            AppWindow.Resize(new Windows.Graphics.SizeInt32(w, desiredClientPx));
         }
     }
 
@@ -114,10 +138,11 @@ public sealed partial class MainWindow : Window
 
     public bool IsSettingsOpen => RootFrame.Content is SettingsPage;
 
-    public void SetChromeTitle(string title)
+    public void SetChromeTitle(string title, bool showBack = false)
     {
         Title = title;
         AppTitleBar.Title = title;
+        AppTitleBar.IsBackButtonVisible = showBack;
     }
 
     public void CancelSettingsTransientUi()
@@ -129,7 +154,11 @@ public sealed partial class MainWindow : Window
     public void NavigateHome()
     {
         CancelSettingsTransientUi();
-        if (RootFrame.Content is MainPage) return;
+        if (RootFrame.Content is MainPage)
+        {
+            SetChromeTitle("Glance");
+            return;
+        }
         RootFrame.Navigate(typeof(MainPage));
         SetChromeTitle("Glance");
         SnapToContent(forceCompactWidth: true);
@@ -140,8 +169,8 @@ public sealed partial class MainWindow : Window
     {
         if (RootFrame.Content is SettingsPage) return;
         RootFrame.Navigate(typeof(SettingsPage));
-        SetChromeTitle("设置");
-        SnapToContent();
-        DispatcherQueue.TryEnqueue(() => SnapToContent());
+        SetChromeTitle("设置", showBack: true);
+        SnapToContent(forceCompactWidth: true);
+        DispatcherQueue.TryEnqueue(() => SnapToContent(forceCompactWidth: true));
     }
 }

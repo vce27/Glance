@@ -129,7 +129,7 @@ public sealed partial class MainPage : Page
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();
 
-        // Transient success toasts — don't keep the window tall.
+        // Transient success toasts auto-hide; "翻译中…" stays until ClearStatus.
         var transient = autoClear
             || message.StartsWith("已", StringComparison.Ordinal)
             || message.Contains("已开启", StringComparison.Ordinal)
@@ -493,7 +493,7 @@ public sealed partial class MainPage : Page
         button.Content = new FontIcon
         {
             FontFamily = FluentIcons,
-            FontSize = 13,
+            FontSize = 16,
             Glyph = playing ? GlyphStop : GlyphVolume,
         };
     }
@@ -592,7 +592,9 @@ public sealed partial class MainPage : Page
 
             if (seq != _translateSeq) return;
             ApplyOutputPinyin(result.TranslatedText, pinyin);
-            ClearStatus(); // also SnapToContent — TextBox Height fitted inside
+            ClearStatus();
+            if (AppServices.Current.MainWindow is MainWindow win)
+                win.SnapToContent();
         }
         catch (Exception ex)
         {
@@ -623,7 +625,7 @@ public sealed partial class MainPage : Page
         DictPhoneticText.Text = "";
         DictPhoneticText.Visibility = Visibility.Collapsed;
         SetSidePinyin(InputPinyinText, "");
-        DictSenseList.ItemsSource = null;
+        DictSenseList.Children.Clear();
         DictSenseList.Visibility = Visibility.Collapsed;
         DictPanel.Visibility = Visibility.Collapsed;
         if (AppServices.Current.MainWindow is MainWindow win)
@@ -685,7 +687,7 @@ public sealed partial class MainPage : Page
                 senses.Add(new DictSenseRow { Pos = "网络", Meaning = altText });
         }
 
-        DictSenseList.ItemsSource = senses;
+        PopulateDictSenses(senses);
         DictSenseList.Visibility = senses.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         DictPanel.Visibility = senses.Count > 0
@@ -696,12 +698,46 @@ public sealed partial class MainPage : Page
         if (AppServices.Current.MainWindow is MainWindow win)
         {
             win.SnapToContent();
-            // ItemsControl rows often land after the first layout pass — snap again next ticks.
-            DispatcherQueue.TryEnqueue(() =>
+            // One deferred pass after arrange so LaidOutContentHeight second-shrink can run.
+            DispatcherQueue.TryEnqueue(() => win.SnapToContent());
+        }
+    }
+
+    private void PopulateDictSenses(IReadOnlyList<DictSenseRow> senses)
+    {
+        DictSenseList.Children.Clear();
+        Brush? accent = null;
+        if (Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var brushObj))
+            accent = brushObj as Brush;
+        else if (Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out brushObj))
+            accent = brushObj as Brush;
+
+        foreach (var s in senses)
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var pos = new TextBlock
             {
-                win.SnapToContent();
-                DispatcherQueue.TryEnqueue(() => win.SnapToContent());
-            });
+                MinWidth = 40,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Text = s.Pos ?? "",
+            };
+            if (accent is not null)
+                pos.Foreground = accent;
+            var meaning = new TextBlock
+            {
+                FontSize = 14,
+                Opacity = 0.9,
+                Text = s.Meaning ?? "",
+                TextWrapping = TextWrapping.NoWrap,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            Grid.SetColumn(meaning, 1);
+            row.Children.Add(pos);
+            row.Children.Add(meaning);
+            DictSenseList.Children.Add(row);
         }
     }
 
@@ -732,38 +768,78 @@ public sealed partial class MainPage : Page
 
     private static bool LooksChinese(string? text) => TextScript.LooksChinese(text); // used for pinyin UI hints
 
+    /// <summary>Laid-out content height after the last arrange (excludes title bar).</summary>
+    internal double LaidOutContentHeight => LayoutRoot?.ActualHeight ?? 0;
+
+    // Dict sense row: FontSize 14 + Margin 0,2 top/bottom ≈ 22dip. Do NOT trust ItemsControl.DesiredSize.
+    internal const double DictSenseRowHeightDip = 22;
+
     /// <summary>
-    /// Intrinsic page height for SnapToContent: fit panes/dict, then sum visible root rows.
+    /// Intrinsic page height for SnapToContent.
+    /// Fit TextBox/dict heights, pin TextBox.MaxHeight so WinUI cannot inflate DesiredSize,
+    /// then Measure LayoutRoot. Prefer min(measured, analytical) so neither path can leave a dead strip.
     /// </summary>
     internal double MeasureTightContentHeight(double pageWidthDip)
     {
         FitPanesForSnap(pageWidthDip);
         FitDictListHeight();
 
-        if (Content is not Grid root)
-            return 0;
+        var root = LayoutRoot;
+        if (root is null) return 0;
 
+        var analytical = MeasureAnalyticalContentHeight(pageWidthDip);
+
+        var inMax = InputBox.MaxHeight;
+        var outMax = OutputBox.MaxHeight;
+        InputBox.MaxHeight = InputBox.Height;
+        OutputBox.MaxHeight = OutputBox.Height;
+        try
+        {
+            root.InvalidateMeasure();
+            root.Measure(new Windows.Foundation.Size(pageWidthDip, double.PositiveInfinity));
+            var measured = root.DesiredSize.Height;
+            // Both can err; the shorter one matches on-screen Top-aligned content.
+            if (measured > 40 && analytical > 40)
+                return Math.Min(measured, analytical);
+            return measured > 40 ? measured : analytical;
+        }
+        finally
+        {
+            InputBox.MaxHeight = inMax > 0 && !double.IsInfinity(inMax) ? inMax : 160;
+            OutputBox.MaxHeight = outMax > 0 && !double.IsInfinity(outMax) ? outMax : 160;
+        }
+    }
+
+    private double MeasureAnalyticalContentHeight(double pageWidthDip)
+    {
+        var root = LayoutRoot;
         var innerW = Math.Max(1, pageWidthDip - root.Padding.Left - root.Padding.Right);
         double h = root.Padding.Top + root.Padding.Bottom;
-        var visible = 0;
-        foreach (var child in root.Children.OfType<FrameworkElement>())
+
+        if (root.Children[0] is FrameworkElement toolbar && toolbar.Visibility == Visibility.Visible)
         {
-            if (child.Visibility != Visibility.Visible)
-                continue;
-            child.InvalidateMeasure();
-            child.Measure(new Windows.Foundation.Size(innerW, 800));
-            h += child.DesiredSize.Height;
-            visible++;
+            toolbar.InvalidateMeasure();
+            toolbar.Measure(new Windows.Foundation.Size(innerW, double.PositiveInfinity));
+            h += toolbar.DesiredSize.Height;
         }
 
-        if (visible > 1)
-            h += root.RowSpacing * (visible - 1);
+        h += root.RowSpacing + MeasurePaneRowHeight(innerW);
+
+        if (DictPanel.Visibility == Visibility.Visible)
+            h += root.RowSpacing + MeasureDictPanelHeight(innerW);
+
+        if (StatusText.Visibility == Visibility.Visible)
+        {
+            StatusText.InvalidateMeasure();
+            StatusText.Measure(new Windows.Foundation.Size(innerW, double.PositiveInfinity));
+            h += root.RowSpacing + StatusText.DesiredSize.Height;
+        }
+
         return h;
     }
 
     /// <summary>
-    /// WinUI TextBox DesiredSize under tall measure sticks at MaxHeight — set Height from a TextBlock probe.
-    /// Both panes share one height so source/target cards stay twins.
+    /// Set TextBox Height from a TextBlock probe. Both panes share one height (twin cards).
     /// </summary>
     internal void FitPanesForSnap(double pageWidthDip)
     {
@@ -771,8 +847,8 @@ public sealed partial class MainPage : Page
         var colW = Math.Max(80, (pageWidthDip - 28 - 10) / 2);
         var wrap = Math.Max(60, colW - 24);
         const double maxH = 160;
-        // 空窗也保持固定舒适高度，避免每次打开扁成一条 + 底下留白。
-        const double floor = 96;
+        // Short text hugs content; floor only keeps a tap-friendly empty pane.
+        const double floor = 56;
         var h = Math.Max(
             ProbePaneTextHeight(InputBox, wrap, maxH, floor),
             ProbePaneTextHeight(OutputBox, wrap, maxH, floor));
@@ -782,24 +858,75 @@ public sealed partial class MainPage : Page
 
     private void FitDictListHeight()
     {
-        if (DictSenseList.Visibility != Visibility.Visible
-            || DictSenseList.ItemsSource is not System.Collections.IEnumerable items)
+        // StackPanel hugs children — never set a fake Height (that left empty card space).
+        DictSenseList.ClearValue(HeightProperty);
+    }
+
+    private double MeasurePaneRowHeight(double innerW)
+    {
+        var colW = Math.Max(80, (innerW - 10) / 2);
+        var wrap = Math.Max(60, colW - 24);
+        return Math.Max(
+            MeasureOnePaneHeight(InputBox, InputPinyinText, wrap),
+            MeasureOnePaneHeight(OutputBox, OutputPinyinText, wrap));
+    }
+
+    /// <summary>
+    /// Border(1×2) + Padding(8 top, 4 bottom) + TextBox.Height + optional pinyin + action row(32)
+    /// + RowSpacing(2) between visible rows.
+    /// </summary>
+    private static double MeasureOnePaneHeight(TextBox box, TextBlock pinyin, double wrapWidthDip)
+    {
+        const double border = 2;
+        const double padTop = 8;
+        const double padBottom = 4;
+        const double rowSpacing = 2;
+        const double actions = 32;
+
+        double h = border + padTop + padBottom + box.Height + actions;
+        var rows = 2; // textbox + actions
+        if (pinyin.Visibility == Visibility.Visible)
         {
-            DictSenseList.ClearValue(HeightProperty);
-            return;
+            pinyin.InvalidateMeasure();
+            pinyin.Measure(new Windows.Foundation.Size(wrapWidthDip, double.PositiveInfinity));
+            h += Math.Max(16, pinyin.DesiredSize.Height);
+            rows = 3;
         }
 
-        var count = 0;
-        foreach (var _ in items)
-            count++;
-        if (count <= 0)
+        h += rowSpacing * (rows - 1);
+        return h;
+    }
+
+    private double MeasureDictPanelHeight(double innerW)
+    {
+        // Border 1×2 + Padding 10,10,10,8
+        const double border = 2;
+        const double padY = 18;
+        const double stackSpacing = 4;
+        double h = border + padY;
+        var parts = 0;
+
+        if (DictPhoneticText.Visibility == Visibility.Visible)
         {
-            DictSenseList.Height = 0;
-            return;
+            DictPhoneticText.InvalidateMeasure();
+            DictPhoneticText.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+            h += Math.Max(18, DictPhoneticText.DesiredSize.Height);
+            parts++;
         }
 
-        // Compact 12px rows (~20–22px with margin); don't let ItemsControl reserve a tall viewport.
-        DictSenseList.Height = count * 22;
+        if (DictSenseList.Visibility == Visibility.Visible && DictSenseList.Children.Count > 0)
+        {
+            DictSenseList.InvalidateMeasure();
+            DictSenseList.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+            h += Math.Max(
+                DictSenseList.Children.Count * DictSenseRowHeightDip,
+                DictSenseList.DesiredSize.Height);
+            parts++;
+        }
+
+        if (parts > 1)
+            h += stackSpacing;
+        return h;
     }
 
     private static double ProbePaneTextHeight(

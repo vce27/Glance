@@ -38,9 +38,9 @@ public sealed partial class SettingsPage : Page
         ReloadFromStore();
         if (_services.MainWindow is MainWindow main)
         {
-            main.SetChromeTitle("设置");
-            main.SnapToContent();
-            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+            main.SetChromeTitle("设置", showBack: true);
+            main.SnapToContent(forceCompactWidth: true);
+            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent(forceCompactWidth: true));
         }
     }
 
@@ -73,9 +73,6 @@ public sealed partial class SettingsPage : Page
         => DispatcherQueue.TryEnqueue(RefreshUpdateUi);
 
     public void CancelTransientUi() => CancelHotkeyRecording(restore: true);
-
-    private void OnBackClick(object sender, RoutedEventArgs e)
-        => _services.CloseSettingsPage();
 
     private void OnEscapeInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {

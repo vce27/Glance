@@ -168,16 +168,23 @@ public class CaptureSafetyTests
             TestSource.Fixture("MainWindow.xaml.cs"),
             "public void SnapToContent");
         Assert.Contains("MeasureTightContentHeight", snap, StringComparison.Ordinal);
-        Assert.Contains("AppTitleBar.Measure", snap, StringComparison.Ordinal);
-        Assert.DoesNotContain("double.PositiveInfinity", snap, StringComparison.Ordinal);
+        Assert.Contains("LaidOutContentHeight", snap, StringComparison.Ordinal);
+        // ExtendsContentIntoTitleBar + ResizeClient overshoots by TitleBar.Height (WinUI #9529).
+        Assert.Contains("TitleBar.Height", snap, StringComparison.Ordinal);
+        Assert.Contains("desiredClientPx - titleBarPx", snap, StringComparison.Ordinal);
         var page = TestSource.Fixture("MainPage.xaml.cs");
         Assert.Contains("MeasureTightContentHeight", page, StringComparison.Ordinal);
         Assert.Contains("FitDictListHeight", page, StringComparison.Ordinal);
         Assert.Contains("ProbePaneTextHeight", page, StringComparison.Ordinal);
         Assert.Contains("InputBox.Height = h", page, StringComparison.Ordinal);
         Assert.Contains("OutputBox.Height = h", page, StringComparison.Ordinal);
+        // Analytical snap — never trust TextBox/ItemsControl DesiredSize under infinite measure.
+        Assert.Contains("MeasurePaneRowHeight", page, StringComparison.Ordinal);
+        Assert.Contains("MeasureDictPanelHeight", page, StringComparison.Ordinal);
+        Assert.Contains("PopulateDictSenses", page, StringComparison.Ordinal);
+        Assert.Contains("DictSenseRowHeightDip", page, StringComparison.Ordinal);
         // Empty panes must keep a fixed floor — not collapse to 28/32 every open.
-        Assert.Contains("const double floor = 96", page, StringComparison.Ordinal);
+        Assert.Contains("const double floor = 56", page, StringComparison.Ordinal);
     }
 
     [Fact]

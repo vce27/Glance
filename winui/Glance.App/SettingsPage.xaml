@@ -5,177 +5,148 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <Grid Padding="12,4,16,4" ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Button
-                x:Name="BackButton"
-                Click="OnBackClick"
-                Style="{StaticResource GlanceToolbarButtonStyle}"
-                ToolTipService.ToolTip="返回">
-                <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE72B;" />
-            </Button>
-            <TextBlock
-                Grid.Column="1"
-                VerticalAlignment="Center"
-                FontSize="16"
-                FontWeight="SemiBold"
-                Text="设置" />
-        </Grid>
-
-        <ScrollViewer
-            Grid.Row="1"
-            MaxHeight="560"
-            Padding="16,8,16,16"
-            VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="12" MaxWidth="480">
-                <ToggleSwitch
-                    x:Name="WordCaptureSwitch"
-                    Header="划词取词"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
-                <StackPanel x:Name="WordCaptureModePanel" Spacing="4" Margin="0,0,0,0">
-                    <TextBlock Opacity="0.8" Text="展示方式" />
-                    <StackPanel Orientation="Vertical" Spacing="2">
-                        <RadioButton
-                            x:Name="CaptureModeIcon"
-                            Content="出现划词图标（悬停查看）"
-                            GroupName="WordCaptureMode"
-                            Checked="OnWordCaptureModeChanged" />
-                        <RadioButton
-                            x:Name="CaptureModeAuto"
-                            Content="选中后直接展示释义"
-                            GroupName="WordCaptureMode"
-                            Checked="OnWordCaptureModeChanged" />
-                        <RadioButton
-                            x:Name="CaptureModeDoubleCtrl"
-                            Content="选中后双击 Ctrl 展示"
-                            GroupName="WordCaptureMode"
-                            Checked="OnWordCaptureModeChanged" />
-                    </StackPanel>
-                    <TextBlock
-                        Opacity="0.65"
-                        FontSize="12"
-                        TextWrapping="Wrap"
-                        Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。" />
-                </StackPanel>
-
-                <TextBlock Text="文本引擎" />
-                <StackPanel Orientation="Horizontal" Spacing="12">
-                    <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />
-                    <RadioButton x:Name="EngineLlm" Content="AI 大模型" GroupName="Engine" Checked="OnEngineChanged" />
-                </StackPanel>
-
-                <TextBlock Text="代理" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <RadioButton x:Name="ProxySystem" Content="系统代理" GroupName="Proxy" Checked="OnProxyChanged" />
-                    <RadioButton x:Name="ProxyCustom" Content="自定义" GroupName="Proxy" Checked="OnProxyChanged" />
-                    <RadioButton x:Name="ProxyNone" Content="不使用" GroupName="Proxy" Checked="OnProxyChanged" />
-                </StackPanel>
-                <TextBox
-                    x:Name="CustomProxyBox"
-                    Header="自定义代理 URL"
-                    LostFocus="OnFieldCommit"
-                    Visibility="Collapsed" />
-
-                <StackPanel x:Name="LlmPanel" Spacing="8" Visibility="Collapsed">
-                    <TextBox x:Name="LlmBaseUrlBox" Header="LLM Base URL" LostFocus="OnFieldCommit" />
-                    <PasswordBox x:Name="LlmApiKeyBox" Header="API Key" PasswordChanged="OnLlmApiKeyChanged" />
-                    <TextBox x:Name="LlmModelBox" Header="Model" LostFocus="OnFieldCommit" />
-                </StackPanel>
-
-                <ToggleSwitch
-                    x:Name="AutostartSwitch"
-                    Header="开机自启"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
-                <ToggleSwitch
-                    x:Name="DisableWinKeySwitch"
-                    Header="禁用 Win 键"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
+    <ScrollViewer
+        MaxHeight="560"
+        Padding="12,4,12,12"
+        VerticalScrollBarVisibility="Auto"
+        HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="10">
+            <ToggleSwitch
+                x:Name="WordCaptureSwitch"
+                Header="划词取词"
+                OffContent="关"
+                OnContent="开"
+                Toggled="OnToggle" />
+            <StackPanel x:Name="WordCaptureModePanel" Spacing="2">
+                <TextBlock Opacity="0.8" Text="展示方式" />
+                <RadioButton
+                    x:Name="CaptureModeIcon"
+                    Content="出现划词图标（悬停查看）"
+                    GroupName="WordCaptureMode"
+                    Checked="OnWordCaptureModeChanged" />
+                <RadioButton
+                    x:Name="CaptureModeAuto"
+                    Content="选中后直接展示释义"
+                    GroupName="WordCaptureMode"
+                    Checked="OnWordCaptureModeChanged" />
+                <RadioButton
+                    x:Name="CaptureModeDoubleCtrl"
+                    Content="选中后双击 Ctrl 展示"
+                    GroupName="WordCaptureMode"
+                    Checked="OnWordCaptureModeChanged" />
                 <TextBlock
                     Opacity="0.65"
                     FontSize="12"
                     TextWrapping="Wrap"
-                    Text="开启后屏蔽左右 Win 键，避免误触开始菜单（Glance 运行期间生效）" />
-                <ToggleSwitch
-                    x:Name="CompareOverlaySwitch"
-                    Header="截屏对比图"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
-
-                <TextBlock FontWeight="SemiBold" Text="应用更新" />
-                <ToggleSwitch
-                    x:Name="AutoUpdateSwitch"
-                    Header="自动检查并预下载"
-                    OffContent="关"
-                    OnContent="开"
-                    Toggled="OnToggle" />
-                <TextBlock x:Name="UpdateStatusText" Opacity="0.75" TextWrapping="Wrap" />
-                <TextBlock
-                    x:Name="UpdateNotesText"
-                    Opacity="0.85"
-                    FontSize="12"
-                    TextWrapping="Wrap"
-                    Visibility="Collapsed" />
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
-                    <Button
-                        x:Name="ApplyUpdateButton"
-                        Content="安装并重启"
-                        Click="OnApplyUpdateClick"
-                        Style="{StaticResource AccentButtonStyle}"
-                        Visibility="Collapsed" />
-                    <Button
-                        x:Name="ManualDownloadButton"
-                        Content="手动下载安装包"
-                        Click="OnManualDownloadClick"
-                        Visibility="Collapsed" />
-                </StackPanel>
-
-                <StackPanel Spacing="4">
-                    <TextBlock Opacity="0.8" Text="截屏翻译热键" />
-                    <Button
-                        x:Name="HotkeyButton"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnHotkeyRecordClick"
-                        ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空" />
-                </StackPanel>
-                <StackPanel Spacing="4">
-                    <TextBlock Opacity="0.8" Text="OCR 复制热键" />
-                    <Button
-                        x:Name="CopyHotkeyButton"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnHotkeyRecordClick"
-                        ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空" />
-                </StackPanel>
-                <StackPanel Spacing="4">
-                    <TextBlock Opacity="0.8" Text="弹出主窗热键（可空）" />
-                    <Button
-                        x:Name="PopupHotkeyButton"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Click="OnHotkeyRecordClick"
-                        ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空；Esc 取消" />
-                </StackPanel>
-
-                <TextBlock x:Name="StatusText" Opacity="0.7" TextWrapping="Wrap" />
+                    Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。" />
             </StackPanel>
-        </ScrollViewer>
-    </Grid>
+
+            <TextBlock Text="文本引擎" />
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />
+                <RadioButton x:Name="EngineLlm" Content="AI 大模型" GroupName="Engine" Checked="OnEngineChanged" />
+            </StackPanel>
+
+            <TextBlock Text="代理" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <RadioButton x:Name="ProxySystem" Content="系统代理" GroupName="Proxy" Checked="OnProxyChanged" />
+                <RadioButton x:Name="ProxyCustom" Content="自定义" GroupName="Proxy" Checked="OnProxyChanged" />
+                <RadioButton x:Name="ProxyNone" Content="不使用" GroupName="Proxy" Checked="OnProxyChanged" />
+            </StackPanel>
+            <TextBox
+                x:Name="CustomProxyBox"
+                Header="自定义代理 URL"
+                LostFocus="OnFieldCommit"
+                Visibility="Collapsed" />
+
+            <StackPanel x:Name="LlmPanel" Spacing="8" Visibility="Collapsed">
+                <TextBox x:Name="LlmBaseUrlBox" Header="LLM Base URL" LostFocus="OnFieldCommit" />
+                <PasswordBox x:Name="LlmApiKeyBox" Header="API Key" PasswordChanged="OnLlmApiKeyChanged" />
+                <TextBox x:Name="LlmModelBox" Header="Model" LostFocus="OnFieldCommit" />
+            </StackPanel>
+
+            <ToggleSwitch
+                x:Name="AutostartSwitch"
+                Header="开机自启"
+                OffContent="关"
+                OnContent="开"
+                Toggled="OnToggle" />
+            <ToggleSwitch
+                x:Name="DisableWinKeySwitch"
+                Header="禁用 Win 键"
+                OffContent="关"
+                OnContent="开"
+                Toggled="OnToggle" />
+            <TextBlock
+                Opacity="0.65"
+                FontSize="12"
+                TextWrapping="Wrap"
+                Text="开启后屏蔽左右 Win 键，避免误触开始菜单（Glance 运行期间生效）" />
+            <ToggleSwitch
+                x:Name="CompareOverlaySwitch"
+                Header="截屏对比图"
+                OffContent="关"
+                OnContent="开"
+                Toggled="OnToggle" />
+
+            <TextBlock FontWeight="SemiBold" Text="应用更新" />
+            <ToggleSwitch
+                x:Name="AutoUpdateSwitch"
+                Header="自动检查并预下载"
+                OffContent="关"
+                OnContent="开"
+                Toggled="OnToggle" />
+            <TextBlock x:Name="UpdateStatusText" Opacity="0.75" TextWrapping="Wrap" />
+            <TextBlock
+                x:Name="UpdateNotesText"
+                Opacity="0.85"
+                FontSize="12"
+                TextWrapping="Wrap"
+                Visibility="Collapsed" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
+                <Button
+                    x:Name="ApplyUpdateButton"
+                    Content="安装并重启"
+                    Click="OnApplyUpdateClick"
+                    Style="{StaticResource AccentButtonStyle}"
+                    Visibility="Collapsed" />
+                <Button
+                    x:Name="ManualDownloadButton"
+                    Content="手动下载安装包"
+                    Click="OnManualDownloadClick"
+                    Visibility="Collapsed" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+                <TextBlock Opacity="0.8" Text="截屏翻译热键" />
+                <Button
+                    x:Name="HotkeyButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Click="OnHotkeyRecordClick"
+                    ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <TextBlock Opacity="0.8" Text="OCR 复制热键" />
+                <Button
+                    x:Name="CopyHotkeyButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Click="OnHotkeyRecordClick"
+                    ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <TextBlock Opacity="0.8" Text="弹出主窗热键（可空）" />
+                <Button
+                    x:Name="PopupHotkeyButton"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Left"
+                    Click="OnHotkeyRecordClick"
+                    ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空；Esc 取消" />
+            </StackPanel>
+
+            <TextBlock x:Name="StatusText" Opacity="0.7" TextWrapping="Wrap" />
+        </StackPanel>
+    </ScrollViewer>
 </Page>
