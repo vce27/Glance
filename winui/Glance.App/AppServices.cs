@@ -39,7 +39,6 @@ public sealed class AppServices
     public void ReportStatus(string message)
         => MainWindow?.DispatcherQueue.TryEnqueue(() => StatusChanged?.Invoke(message));
 
-    private SettingsWindow? _settingsWindow;
     private WordbookWindow? _wordbookWindow;
     private WordCaptureWindow? _wordCaptureWindow;
     private WordCaptureIconHost? _wordCaptureIcon;
@@ -501,17 +500,24 @@ public sealed class AppServices
         }
     }
 
-    public void CancelTransientUi() => _settingsWindow?.CancelTransientUi();
+    public void CancelTransientUi()
+    {
+        if (MainWindow is MainWindow main)
+            main.CancelSettingsTransientUi();
+    }
 
     public void ShowSettingsWindow()
     {
-        if (_settingsWindow is null)
-        {
-            _settingsWindow = new SettingsWindow();
-            _settingsWindow.Closed += (_, _) => _settingsWindow = null;
-            ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
-        }
-        ToolWindow.Activate(_settingsWindow);
+        if (MainWindow is not MainWindow main) return;
+        ShowMainWindow();
+        main.NavigateSettings();
+    }
+
+    public void CloseSettingsPage()
+    {
+        if (MainWindow is not MainWindow main) return;
+        if (!main.IsSettingsOpen) return;
+        main.NavigateHome();
     }
 
     public void ShowWordbookWindow()
@@ -530,7 +536,6 @@ public sealed class AppServices
 
     public void ApplyToolWindowThemes(string? theme)
     {
-        ToolWindow.ApplyTheme(_settingsWindow, theme);
         ToolWindow.ApplyTheme(_wordbookWindow, theme);
         ToolWindow.ApplyTheme(_wordCaptureWindow, theme);
     }
@@ -544,7 +549,7 @@ public sealed class AppServices
         _wordCaptureIcon = null;
         _tray?.Dispose();
         ReleaseSingleInstance();
-        try { _settingsWindow?.Close(); } catch { /* ignore */ }
+        CancelTransientUi();
         try { _wordbookWindow?.Close(); } catch { /* ignore */ }
         try { _wordCaptureWindow?.Close(); } catch { /* ignore */ }
         if (MainWindow is MainWindow win)

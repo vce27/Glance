@@ -111,4 +111,37 @@ public sealed partial class MainWindow : Window
     }
 
     public void AllowClose() => _allowClose = true;
+
+    public bool IsSettingsOpen => RootFrame.Content is SettingsPage;
+
+    public void SetChromeTitle(string title)
+    {
+        Title = title;
+        AppTitleBar.Title = title;
+    }
+
+    public void CancelSettingsTransientUi()
+    {
+        if (RootFrame.Content is SettingsPage settings)
+            settings.CancelTransientUi();
+    }
+
+    public void NavigateHome()
+    {
+        CancelSettingsTransientUi();
+        if (RootFrame.Content is MainPage) return;
+        RootFrame.Navigate(typeof(MainPage));
+        SetChromeTitle("Glance");
+        SnapToContent(forceCompactWidth: true);
+        DispatcherQueue.TryEnqueue(() => SnapToContent(forceCompactWidth: true));
+    }
+
+    public void NavigateSettings()
+    {
+        if (RootFrame.Content is SettingsPage) return;
+        RootFrame.Navigate(typeof(SettingsPage));
+        SetChromeTitle("设置");
+        SnapToContent();
+        DispatcherQueue.TryEnqueue(() => SnapToContent());
+    }
 }

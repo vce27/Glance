@@ -2,10 +2,13 @@ using System.Runtime.InteropServices;
 using Glance.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.System;
 
 namespace Glance.App;
 
-public sealed partial class SettingsWindow : Window
+public sealed partial class SettingsPage : Page
 {
     private readonly AppServices _services = AppServices.Current;
     private TranslatorSettings _settings = new();
@@ -18,55 +21,74 @@ public sealed partial class SettingsWindow : Window
     private const string HotkeyEmptyLabel = "点击设置快捷键";
     private const string HotkeyRecordingLabel = "按下快捷键…";
 
-    public SettingsWindow()
+    public SettingsPage()
     {
         InitializeComponent();
-        SetTitleBar(AppTitleBar);
-        ToolWindow.Configure(this, "设置", 440, 640);
-        Activated += (_, args) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+
+        var esc = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        esc.Invoked += OnEscapeInvoked;
+        KeyboardAccelerators.Add(esc);
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        ReloadFromStore();
+        if (_services.MainWindow is MainWindow main)
         {
-            // Don't clobber in-progress edits or hotkey recording.
-            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
-            if (_hotkeyRecordingButton is not null) return;
-            if (HasUnsavedEdits()) return;
-            ReloadFromStore();
-        };
-        Closed += (_, _) =>
-        {
-            CancelHotkeyRecording(restore: true);
-            _services.Updates.StateChanged -= OnUpdateStateChanged;
-        };
-        _services.Capture.ComparePreferenceChanged += show => DispatcherQueue.TryEnqueue(() =>
+            main.SetChromeTitle("设置");
+            main.SnapToContent();
+            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+        }
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _services.Capture.ComparePreferenceChanged += OnComparePreferenceChanged;
+        _services.Updates.StateChanged += OnUpdateStateChanged;
+        ReloadFromStore();
+        if (_services.MainWindow is MainWindow main)
+            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        CancelHotkeyRecording(restore: true);
+        _services.Capture.ComparePreferenceChanged -= OnComparePreferenceChanged;
+        _services.Updates.StateChanged -= OnUpdateStateChanged;
+    }
+
+    private void OnComparePreferenceChanged(bool show)
+        => DispatcherQueue.TryEnqueue(() =>
         {
             if (_loadingUi || CompareOverlaySwitch.IsOn == show) return;
             _loadingUi = true;
             CompareOverlaySwitch.IsOn = show;
             _loadingUi = false;
         });
-        _services.Updates.StateChanged += OnUpdateStateChanged;
-        ReloadFromStore();
-    }
 
     private void OnUpdateStateChanged()
         => DispatcherQueue.TryEnqueue(RefreshUpdateUi);
 
     public void CancelTransientUi() => CancelHotkeyRecording(restore: true);
 
-    /// <summary>
-    /// True when text fields differ from last loaded/persisted settings
-    /// (toggle/radio changes Persist immediately; these only flush on LostFocus).
-    /// </summary>
-    private bool HasUnsavedEdits()
+    private void OnBackClick(object sender, RoutedEventArgs e)
+        => _services.CloseSettingsPage();
+
+    private void OnEscapeInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (!string.Equals(CustomProxyBox.Text.Trim(), _settings.CustomProxy ?? "", StringComparison.Ordinal))
-            return true;
-        if (!string.Equals(LlmBaseUrlBox.Text.Trim(), _settings.LlmConfig.BaseUrl ?? "", StringComparison.Ordinal))
-            return true;
-        if (!string.Equals(LlmModelBox.Text.Trim(), _settings.LlmConfig.Model ?? "", StringComparison.Ordinal))
-            return true;
-        if (!string.Equals(LlmApiKeyBox.Password, _settings.LlmConfig.ApiKey ?? "", StringComparison.Ordinal))
-            return true;
-        return false;
+        if (_hotkeyRecordingButton is not null)
+        {
+            CancelHotkeyRecording(restore: true);
+            SetLocalStatus("");
+            args.Handled = true;
+            return;
+        }
+
+        args.Handled = true;
+        _services.CloseSettingsPage();
     }
 
     private void ReloadFromStore()
@@ -533,7 +555,7 @@ public sealed partial class SettingsWindow : Window
             PrimaryButtonText = "安装并重启",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot,
+            XamlRoot = XamlRoot,
         };
         if (await confirm.ShowAsync() != ContentDialogResult.Primary)
         {

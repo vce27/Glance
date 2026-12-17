@@ -314,17 +314,7 @@ public sealed partial class MainPage : Page
     }
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
-    {
-        _services.ShowSettingsWindow();
-        // Settings may change hotkeys/engine — refresh next tick after store writes.
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            _settings = _services.Store.LoadSettings();
-            WordCaptureButton.IsChecked = _settings.WordCaptureEnabled;
-            RefreshToolbarTooltips();
-            ClearStatus();
-        });
-    }
+        => _services.ShowSettingsWindow();
 
     private void OnWordbookClick(object sender, RoutedEventArgs e) => _services.ShowWordbookWindow();
 

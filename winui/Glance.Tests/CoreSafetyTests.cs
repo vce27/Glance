@@ -131,7 +131,8 @@ public class CoreSafetyTests
     {
         var src = TestSource.Fixture("AppUpdateService.cs");
         Assert.Contains("MultiThreadFileDownloader", src, StringComparison.Ordinal);
-        Assert.Contains("downloader:", src, StringComparison.Ordinal);
+        Assert.Contains("SimpleWebSource", src, StringComparison.Ordinal);
+        Assert.Contains("LatestDownloadBaseUrl", src, StringComparison.Ordinal);
 
         var dlPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "MultiThreadFileDownloader.cs");
         if (!File.Exists(dlPath))
