@@ -13,6 +13,8 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
 {
     private const long MinBytesForParallel = 2 * 1024 * 1024; // 2 MB
     private const int ProbeTimeoutSeconds = 4;
+    /// <summary>Velopack timeouts are minutes; keep metadata (API / releases.win.json) snappy.</summary>
+    private const double MetaTimeoutMinutes = 0.2; // 12 seconds
     private readonly int _parts;
 
     public MultiThreadFileDownloader(int parts = 8)
@@ -69,40 +71,81 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         TryDelete(partial);
     }
 
-    public override async Task<byte[]> DownloadBytes(
+    public override Task<byte[]> DownloadBytes(
         string url, IDictionary<string, string>? headers, double timeout)
+        => RaceMetaAsync(
+            url,
+            timeout,
+            async (candidate, attemptTimeout, ct) =>
+            {
+                using var client = CreateHttpClient(headers, attemptTimeout);
+                using var req = new HttpRequestMessage(HttpMethod.Get, candidate);
+                using var resp = await client.SendAsync(
+                    req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            });
+
+    public override Task<string> DownloadString(
+        string url, IDictionary<string, string>? headers, double timeout)
+        => RaceMetaAsync(
+            url,
+            timeout,
+            async (candidate, attemptTimeout, ct) =>
+            {
+                using var client = CreateHttpClient(headers, attemptTimeout);
+                using var req = new HttpRequestMessage(HttpMethod.Get, candidate);
+                using var resp = await client.SendAsync(
+                    req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            });
+
+    /// <summary>
+    /// Concurrent mirror race for tiny payloads (release feed / API JSON).
+    /// Avoids sequential 30-minute Velopack timeouts that freeze "检查更新".
+    /// </summary>
+    private async Task<T> RaceMetaAsync<T>(
+        string url,
+        double timeout,
+        Func<string, double, CancellationToken, Task<T>> download)
     {
-        foreach (var candidate in GitHubDownloadUrls.Candidates(url))
+        var candidates = GitHubDownloadUrls.Candidates(url);
+        var attemptTimeout = Math.Min(timeout <= 0 ? MetaTimeoutMinutes : timeout, MetaTimeoutMinutes);
+        if (candidates.Count == 1)
+            return await download(candidates[0], attemptTimeout, CancellationToken.None).ConfigureAwait(false);
+
+        using var cts = new CancellationTokenSource();
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var remaining = candidates.Count;
+        Exception? last = null;
+
+        foreach (var candidate in candidates)
         {
-            try
+            var mirror = candidate;
+            _ = Task.Run(async () =>
             {
-                return await base.DownloadBytes(candidate, headers, timeout).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("DownloadBytes mirror miss: " + candidate + " → " + ex.Message);
-            }
+                try
+                {
+                    var value = await download(mirror, attemptTimeout, cts.Token).ConfigureAwait(false);
+                    if (tcs.TrySetResult(value))
+                        cts.Cancel();
+                }
+                catch (Exception ex)
+                {
+                    if (ex is not OperationCanceledException)
+                    {
+                        last = ex;
+                        Debug.WriteLine("meta mirror miss: " + mirror + " → " + ex.Message);
+                    }
+
+                    if (Interlocked.Decrement(ref remaining) == 0)
+                        tcs.TrySetException(last ?? ex);
+                }
+            });
         }
 
-        return await base.DownloadBytes(url, headers, timeout).ConfigureAwait(false);
-    }
-
-    public override async Task<string> DownloadString(
-        string url, IDictionary<string, string>? headers, double timeout)
-    {
-        foreach (var candidate in GitHubDownloadUrls.Candidates(url))
-        {
-            try
-            {
-                return await base.DownloadString(candidate, headers, timeout).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine("DownloadString mirror miss: " + candidate + " → " + ex.Message);
-            }
-        }
-
-        return await base.DownloadString(url, headers, timeout).ConfigureAwait(false);
+        return await tcs.Task.ConfigureAwait(false);
     }
 
     /// <summary>Probe all mirrors concurrently; fastest success first (BrimDeck DownloadRoutes-style).</summary>

@@ -10,8 +10,11 @@ public sealed class AppUpdateService
 {
     /// <summary>GitHub repo that hosts Velopack release assets.</summary>
     public const string GitHubRepoUrl = "https://github.com/vce27/Glance";
-    public const string LatestSetupUrl = GitHubRepoUrl + "/releases/latest/download/Glance-win-Setup.exe";
+    /// <summary>Static latest/download base — skips api.github.com (often slow/blocked in CN).</summary>
+    public const string LatestDownloadBaseUrl = GitHubRepoUrl + "/releases/latest/download/";
+    public const string LatestSetupUrl = LatestDownloadBaseUrl + "Glance-win-Setup.exe";
     public const string LatestReleasePageUrl = GitHubRepoUrl + "/releases/latest";
+    private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(20);
 
     private readonly UpdateManager _mgr;
     private readonly object _gate = new();
@@ -28,7 +31,9 @@ public sealed class AppUpdateService
         IFileDownloader downloader = new MultiThreadFileDownloader(parts: 8);
         IUpdateSource source = !string.IsNullOrWhiteSpace(localSourceOverride)
             ? new SimpleFileSource(new DirectoryInfo(localSourceOverride))
-            : new GithubSource(GitHubRepoUrl, accessToken: null, prerelease: false, downloader: downloader);
+            // SimpleWebSource hits releases.win.json under latest/download (mirrored).
+            // GithubSource would first call api.github.com and hang for minutes in CN.
+            : new SimpleWebSource(LatestDownloadBaseUrl, downloader, timeout: 0.5);
         _mgr = new UpdateManager(source);
     }
 
@@ -82,8 +87,21 @@ public sealed class AppUpdateService
 
         try
         {
-            ct.ThrowIfCancellationRequested();
-            var info = await _mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linked.CancelAfter(CheckTimeout);
+            var checkTask = _mgr.CheckForUpdatesAsync();
+            var completed = await Task.WhenAny(checkTask, Task.Delay(Timeout.Infinite, linked.Token))
+                .ConfigureAwait(false);
+            if (completed != checkTask)
+            {
+                return LastCheck = new UpdateCheckOutcome(
+                    UpdateCheckKind.Failed,
+                    CurrentVersionDisplay,
+                    null,
+                    "检查更新超时，可点「手动下载安装包」或稍后重试");
+            }
+
+            var info = await checkTask.ConfigureAwait(false);
             lock (_gate)
             {
                 _pending = info;
@@ -119,6 +137,10 @@ public sealed class AppUpdateService
                 remote,
                 message,
                 notes);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -44,6 +44,8 @@ public class UpdateDownloadMirrorTests
         var dl = TestSource.Fixture("MultiThreadFileDownloader.cs");
         Assert.Contains("GitHubDownloadUrls.Candidates", dl, StringComparison.Ordinal);
         Assert.Contains("RaceRankUrlsAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("RaceMetaAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("MetaTimeoutMinutes", dl, StringComparison.Ordinal);
         Assert.Contains("TryDownloadResumableAsync", dl, StringComparison.Ordinal);
         Assert.Contains(".partial", dl, StringComparison.Ordinal);
         Assert.Contains("RangeHeaderValue", dl, StringComparison.Ordinal);
@@ -52,6 +54,10 @@ public class UpdateDownloadMirrorTests
 
         var upd = TestSource.Fixture("AppUpdateService.cs");
         Assert.Contains("GitHubDownloadUrls.Candidates", upd, StringComparison.Ordinal);
+        Assert.Contains("SimpleWebSource", upd, StringComparison.Ordinal);
+        Assert.Contains("LatestDownloadBaseUrl", upd, StringComparison.Ordinal);
+        Assert.Contains("CheckTimeout", upd, StringComparison.Ordinal);
+        Assert.DoesNotContain("new GithubSource", upd, StringComparison.Ordinal);
     }
 
     [Fact]

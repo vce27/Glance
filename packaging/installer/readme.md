@@ -16,7 +16,7 @@
 
 ```powershell
 # … publish Glance.App + vpk pack → artifacts/velopack/Glance-win-VelopackSetup.exe
-.\packaging\build-setup.ps1 -Version 0.0.41 -VelopackSetup artifacts\velopack\Glance-win-VelopackSetup.exe
+.\packaging\build-setup.ps1 -Version 0.0.42 -VelopackSetup artifacts\velopack\Glance-win-VelopackSetup.exe
 ```
 
 旧的 Inno Setup 脚本 `Glance.iss` 仅作存档，CI 已不再使用。

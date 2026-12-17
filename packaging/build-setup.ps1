@@ -1,6 +1,6 @@
 # Build Watt-style Glance.Setup wrapping a Velopack silent bootstrapper.
 # Usage:
-#   .\packaging\build-setup.ps1 -Version 0.0.41 -VelopackSetup artifacts\velopack\Glance-win-VelopackSetup.exe
+#   .\packaging\build-setup.ps1 -Version 0.0.42 -VelopackSetup artifacts\velopack\Glance-win-VelopackSetup.exe
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$VelopackSetup,
