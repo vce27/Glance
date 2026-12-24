@@ -14,7 +14,7 @@ public static class Program
     private static void Main(string[] args)
     {
         // Must run before any WinUI / COM init so update hooks stay fast.
-        VelopackApp.Build().SetArgs(args).Run();
+        VelopackApp.Build().SetArgs(args).SetAutoApplyOnStartup(false).Run();
 
         if (args.Any(a => string.Equals(a, "--self-test-update", StringComparison.OrdinalIgnoreCase)))
         {

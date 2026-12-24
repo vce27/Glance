@@ -169,15 +169,15 @@ public class CaptureSafetyTests
         Assert.Contains("MeasureTightContentHeight", page, StringComparison.Ordinal);
         Assert.Contains("FitDictListHeight", page, StringComparison.Ordinal);
         Assert.Contains("ProbePaneTextHeight", page, StringComparison.Ordinal);
-        Assert.Contains("InputBox.Height = h", page, StringComparison.Ordinal);
-        Assert.Contains("OutputBox.Height = h", page, StringComparison.Ordinal);
+        Assert.Contains("InputContentArea.MinHeight = shared", page, StringComparison.Ordinal);
+        Assert.Contains("OutputContentArea.MinHeight = shared", page, StringComparison.Ordinal);
         // Analytical snap — never trust TextBox/ItemsControl DesiredSize under infinite measure.
         Assert.Contains("MeasurePaneRowHeight", page, StringComparison.Ordinal);
         Assert.Contains("MeasureDictPanelHeight", page, StringComparison.Ordinal);
         Assert.Contains("PopulateDictSenses", page, StringComparison.Ordinal);
         Assert.Contains("DictSenseRowHeightDip", page, StringComparison.Ordinal);
         // Empty panes must keep a fixed floor — not collapse to 28/32 every open.
-        Assert.Contains("const double floor = 80", page, StringComparison.Ordinal);
+        Assert.Contains("Math.Max(80, Math.Max", page, StringComparison.Ordinal);
     }
 
     [Fact]

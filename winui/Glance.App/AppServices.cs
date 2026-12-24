@@ -67,6 +67,29 @@ public sealed class AppServices
         try { WordbookChanged?.Invoke(); } catch { /* ignore */ }
         RefreshWordbookWindow();
     }
+
+    public async Task SaveWordAsync(string word, string translation, string? phonetic, DictLookup? lookup)
+    {
+        var entry = Wordbook.Upsert(word, translation, phonetic, lookup);
+        NotifyWordbookChanged();
+        if (lookup is null && await EnrichWordAsync(entry))
+            NotifyWordbookChanged();
+    }
+
+    public async Task<bool> EnrichWordAsync(WordbookEntry entry, CancellationToken ct = default)
+    {
+        try
+        {
+            var lookup = await Dict.LookupAsync(entry.Word, Store.LoadSettings(), ct);
+            if (lookup is null || (lookup.Senses.Count == 0 && lookup.Alternatives.Count == 0)) return false;
+            return Wordbook.UpdateLookup(entry.Id, lookup);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("Wordbook lookup: " + ex.Message);
+            return false;
+        }
+    }
     // Debug builds use a separate mutex so `dotnet run` / local exe does not
     // hand focus to the installed Velopack app under %LocalAppData%\Glance.
 #if DEBUG
@@ -151,6 +174,7 @@ public sealed class AppServices
             ShowMainWindow();
         }
         var settings = Store.LoadSettings();
+        Updates.SetAutomaticUpdates(settings.AutoCheckUpdates);
         ApplyPin(settings.PinOnTop);
         ApplyAutostart(settings.Autostart);
         _ = TryReregisterHotkeys(settings, out _);
@@ -236,8 +260,8 @@ public sealed class AppServices
         // Snap after show so layout/DPI are real; enqueue once more after the first frame.
         if (MainWindow is MainWindow main)
         {
-            main.SnapToContent();
-            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+            main.SnapToContent(forceCompactWidth: true);
+            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent(forceCompactWidth: true));
         }
         MainWindowShown = true;
     }
@@ -609,6 +633,12 @@ public sealed class AppServices
         try { _wordCaptureWindow?.Close(); } catch { /* ignore */ }
         if (MainWindow is MainWindow win)
             win.AllowClose();
+        try
+        {
+            if (Store.LoadSettings().AutoCheckUpdates) Updates.ApplyOnExitIfReady();
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        Updates.SetAutomaticUpdates(false);
         Application.Current.Exit();
     }
 

@@ -40,9 +40,20 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
             {
                 // Fresh download: try parallel Range first. Partial already present → resume only.
                 var hasPartial = File.Exists(partial) && new FileInfo(partial).Length > 0;
-                if (!hasPartial
-                    && await TryDownloadParallelAsync(candidate, targetFile, progress, headers, timeout, cancelToken)
-                        .ConfigureAwait(false))
+                var parallel = false;
+                if (!hasPartial)
+                {
+                    try
+                    {
+                        parallel = await TryDownloadParallelAsync(candidate, targetFile, progress, headers, timeout, cancelToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (!cancelToken.IsCancellationRequested)
+                    {
+                        Debug.WriteLine("Parallel download unavailable, trying single stream: " + ex.Message);
+                    }
+                }
+                if (parallel)
                 {
                     TryDelete(partial);
                     return;
@@ -158,23 +169,24 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         var candidates = GitHubDownloadUrls.Candidates(url);
         if (candidates.Count <= 1) return candidates;
 
+        using var probes = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
         var tasks = candidates.Select(async candidate =>
         {
-            var sw = Stopwatch.StartNew();
-            var ok = await ProbeReachableAsync(candidate, headers, timeout, cancelToken).ConfigureAwait(false);
-            sw.Stop();
-            return (Url: candidate, Ok: ok, Ms: sw.ElapsedMilliseconds);
-        }).ToArray();
-
-        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-        var ranked = results
-            .Where(r => r.Ok)
-            .OrderBy(r => r.Ms)
-            .Select(r => r.Url)
-            .ToList();
-
-        if (ranked.Count == 0)
-            return candidates;
+            var ok = await ProbeReachableAsync(candidate, headers, timeout, probes.Token).ConfigureAwait(false);
+            return (Url: candidate, Ok: ok);
+        }).ToList();
+        string? first = null;
+        while (tasks.Count > 0)
+        {
+            var completed = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(completed);
+            var result = await completed.ConfigureAwait(false);
+            if (result.Ok) { first = result.Url; break; }
+        }
+        probes.Cancel();
+        cancelToken.ThrowIfCancellationRequested();
+        if (first is null) return candidates;
+        var ranked = new List<string> { first };
 
         // Append unreachable so we still try them if the "fast" ones fail mid-transfer.
         foreach (var c in candidates)
@@ -196,7 +208,7 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
             linked.CancelAfter(TimeSpan.FromSeconds(ProbeTimeoutSeconds));
-            using var client = CreateHttpClient(headers, timeout);
+            using var client = CreateHttpClient(headers, HeaderTimeout(timeout));
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Range = new RangeHeaderValue(0, 0);
             using var resp = await client.SendAsync(
@@ -220,7 +232,7 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         double timeout,
         CancellationToken cancelToken)
     {
-        using var client = CreateHttpClient(headers, timeout);
+        using var client = CreateHttpClient(headers, HeaderTimeout(timeout));
         var meta = await ProbeLengthAsync(client, url, cancelToken).ConfigureAwait(false);
         if (meta is null) return false;
 
@@ -346,7 +358,7 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         double timeout,
         CancellationToken cancelToken)
     {
-        using var client = CreateHttpClient(headers, timeout);
+        using var client = CreateHttpClient(headers, HeaderTimeout(timeout));
         var meta = await ProbeLengthAsync(client, url, cancelToken).ConfigureAwait(false);
         if (meta is null) return false;
 
@@ -383,18 +395,15 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
 
                 tasks[index] = Task.Run(async () =>
                 {
-                    using var partClient = CreateHttpClient(headers, timeout);
+                    using var partClient = CreateHttpClient(headers, HeaderTimeout(timeout));
                     using var req = new HttpRequestMessage(HttpMethod.Get, url);
                     req.Headers.Range = new RangeHeaderValue(start, end);
                     using var resp = await partClient.SendAsync(
                         req, HttpCompletionOption.ResponseHeadersRead, cancelToken).ConfigureAwait(false);
-                    if (resp.StatusCode is not (HttpStatusCode.PartialContent or HttpStatusCode.OK))
+                    if (resp.StatusCode != HttpStatusCode.PartialContent)
                         throw new InvalidOperationException($"Range download HTTP {(int)resp.StatusCode}");
-
-                    // Guard: some proxies ignore Range and return the full body as 200.
-                    if (resp.StatusCode == HttpStatusCode.OK
-                        && resp.Content.Headers.ContentLength is long full
-                        && full > (end - start + 1) * 2)
+                    if (resp.Content.Headers.ContentRange is not { From: var from, To: var to }
+                        || from != start || to != end)
                         throw new InvalidOperationException("server ignored Range (full body)");
 
                     await using var src = await resp.Content.ReadAsStreamAsync(cancelToken).ConfigureAwait(false);
@@ -453,6 +462,10 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         // GitHub CDN often omits Accept-Ranges on HEAD; still attempt Range and fall back on failure.
         return response.Content.Headers.ContentLength is > MinBytesForParallel;
     }
+
+    // ResponseHeadersRead keeps the stream outside this timeout.
+    private static double HeaderTimeout(double minutes)
+        => Math.Min(minutes <= 0 ? 0.25 : minutes, 0.25);
 
     private static void TryDelete(string path)
     {

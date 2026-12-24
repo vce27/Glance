@@ -89,34 +89,31 @@
                 OnContent="开"
                 Toggled="OnToggle" />
 
-            <TextBlock FontWeight="SemiBold" Text="应用更新" />
-            <ToggleSwitch
-                x:Name="AutoUpdateSwitch"
-                Header="自动检查并预下载"
-                OffContent="关"
-                OnContent="开"
-                Toggled="OnToggle" />
-            <TextBlock x:Name="UpdateStatusText" Opacity="0.75" TextWrapping="Wrap" />
-            <TextBlock
-                x:Name="UpdateNotesText"
-                Opacity="0.85"
-                FontSize="12"
-                TextWrapping="Wrap"
-                Visibility="Collapsed" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
-                <Button
-                    x:Name="ApplyUpdateButton"
-                    Content="安装并重启"
-                    Click="OnApplyUpdateClick"
-                    Style="{StaticResource AccentButtonStyle}"
-                    Visibility="Collapsed" />
-                <Button
-                    x:Name="ManualDownloadButton"
-                    Content="手动下载安装包"
-                    Click="OnManualDownloadClick"
-                    Visibility="Collapsed" />
-            </StackPanel>
+            <Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    CornerRadius="8" Padding="12">
+                <StackPanel Spacing="8">
+                    <TextBlock FontWeight="SemiBold" Text="应用更新" />
+                    <ToggleSwitch x:Name="AutoUpdateSwitch" Header="自动更新"
+                                  OffContent="关" OnContent="开" Toggled="OnToggle" />
+                    <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
+                               Text="在后台下载，退出 Glance 后自动安装。" />
+                    <TextBlock x:Name="UpdateStatusText" Opacity="0.85" TextWrapping="Wrap" />
+                    <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100"
+                                 Visibility="Collapsed" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
+                        <Button x:Name="ApplyUpdateButton" Content="立即重启更新"
+                                Click="OnApplyUpdateClick" Style="{StaticResource AccentButtonStyle}"
+                                Visibility="Collapsed" />
+                        <Button x:Name="ManualDownloadButton" Content="手动下载"
+                                Click="OnManualDownloadClick" Visibility="Collapsed" />
+                    </StackPanel>
+                    <Expander x:Name="UpdateNotesPanel" Header="更新说明" HorizontalAlignment="Stretch"
+                              HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                        <TextBlock x:Name="UpdateNotesText" FontSize="12" TextWrapping="Wrap" />
+                    </Expander>
+                </StackPanel>
+            </Border>
 
             <StackPanel Spacing="4">
                 <TextBlock Opacity="0.8" Text="截屏翻译热键" />

@@ -72,6 +72,28 @@ jobs:
       - name: Install vpk
         run: dotnet tool install -g vpk --version 1.2.0
 
+      - name: Prepare previous release for delta updates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $tag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName --jq '.tagName' 2>$null
+          if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v\d+\.\d+\.\d+$') {
+            Write-Host 'No previous release; building full package only.'
+            exit 0
+          }
+          $previous = $tag.TrimStart('v')
+          if ([version]$previous -ge [version]$env:RELEASE_VERSION) { exit 0 }
+          $dir = Join-Path $env:RUNNER_TEMP 'glance-previous'
+          New-Item -ItemType Directory -Force -Path $dir, artifacts/velopack | Out-Null
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir $dir --pattern "Glance-$previous-full.nupkg" --pattern 'releases.win.json'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $dir "Glance-$previous-full.nupkg")) -or -not (Test-Path (Join-Path $dir 'releases.win.json'))) {
+            Write-Warning 'Previous package unavailable; building full package only.'
+            exit 0
+          }
+          Copy-Item (Join-Path $dir "Glance-$previous-full.nupkg"), (Join-Path $dir 'releases.win.json') artifacts/velopack/
+
       - name: Pack Velopack (inner setup)
         shell: pwsh
         run: |
@@ -105,7 +127,12 @@ jobs:
             throw 'Glance.Setup did not produce artifacts/release/Glance-win-Setup.exe'
           }
           Copy-Item "artifacts/velopack/Glance-$ver-full.nupkg" 'artifacts/release/' -Force
-          Copy-Item 'artifacts/velopack/releases.win.json' 'artifacts/release/' -Force
+          $delta = "artifacts/velopack/Glance-$ver-delta.nupkg"
+          if (Test-Path $delta) { Copy-Item $delta 'artifacts/release/' -Force }
+          # Only include assets uploaded to this release in the latest/download feed.
+          $feed = Get-Content 'artifacts/velopack/releases.win.json' -Raw | ConvertFrom-Json
+          $feed.Assets = @($feed.Assets | Where-Object { $_.Version -eq $ver })
+          $feed | ConvertTo-Json -Depth 20 -Compress | Set-Content 'artifacts/release/releases.win.json' -Encoding utf8
           Copy-Item (Join-Path $env:RUNNER_TEMP 'RELEASE_NOTES.md') 'artifacts/release/RELEASE_NOTES.md' -Force
           Get-ChildItem artifacts/release | Format-Table Name, @{N='MB';E={[math]::Round($_.Length/1MB,2)}}
 

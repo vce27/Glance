@@ -67,6 +67,12 @@ public partial class App : Application
         var startMinimized = AppServices.ShouldStartMinimized(Environment.GetCommandLineArgs());
 
         var settings = _services.Store.LoadSettings();
+        if (settings.AutoCheckUpdates && _services.Updates.ApplyOnStartupIfReady())
+        {
+            _services.ReleaseSingleInstance();
+            Exit();
+            return;
+        }
         _window = new MainWindow();
         _services.InitializeShell(_window, startMinimized);
         _window.ApplyUiTheme(settings.UiTheme);

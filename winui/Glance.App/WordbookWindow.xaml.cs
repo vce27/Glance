@@ -7,14 +7,39 @@ namespace Glance.App;
 public sealed partial class WordbookWindow : Window
 {
     private readonly TtsPlayer _tts = new();
+    private readonly CancellationTokenSource _backfillCancellation = new();
+    private bool _backfillStarted;
 
     public WordbookWindow()
     {
         InitializeComponent();
         SetTitleBar(AppTitleBar);
         ToolWindow.Configure(this, "生词本", 420, 520);
-        Activated += (_, _) => Refresh();
-        Closed += (_, _) => _tts.Dispose();
+        Activated += (_, _) =>
+        {
+            Refresh();
+            if (!_backfillStarted)
+            {
+                _backfillStarted = true;
+                _ = FillMissingSensesAsync(_backfillCancellation.Token);
+            }
+        };
+        Closed += (_, _) => { _backfillCancellation.Cancel(); _tts.Dispose(); };
+    }
+
+    private async Task FillMissingSensesAsync(CancellationToken ct)
+    {
+        try
+        {
+            var missing = AppServices.Current.Wordbook.Load()
+                .Where(e => e.Senses is not { Count: > 0 }).ToList();
+            if (missing.Count == 0) return;
+            await Task.Run(() => Parallel.ForEachAsync(missing,
+                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = ct },
+                async (entry, token) => { await AppServices.Current.EnrichWordAsync(entry, token); }), ct);
+            if (!ct.IsCancellationRequested) Refresh();
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException) { }
     }
 
     public void Refresh()
@@ -35,7 +60,8 @@ public sealed partial class WordbookWindow : Window
                 Id = e.Id,
                 Word = e.Word,
                 Phonetic = e.Phonetic ?? "",
-                Translation = string.IsNullOrWhiteSpace(e.Translation) ? "（无译文）" : e.Translation,
+                Translation = string.IsNullOrWhiteSpace(WordbookStore.FormatSenses(e))
+                    ? "（无译文）" : WordbookStore.FormatSenses(e),
             })
             .ToList();
         WordList.ItemsSource = rows;

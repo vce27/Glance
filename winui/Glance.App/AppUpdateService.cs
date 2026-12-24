@@ -24,6 +24,9 @@ public sealed class AppUpdateService
     private bool _downloading;
     private int _downloadProgress;
     private string? _downloadError;
+    private readonly SemaphoreSlim _checkGate = new(1, 1);
+    private CancellationTokenSource? _automatic;
+    private VelopackAsset? _prepared;
 
     public AppUpdateService(string? localSourceOverride = null)
     {
@@ -35,6 +38,14 @@ public sealed class AppUpdateService
             // GithubSource would first call api.github.com and hang for minutes in CN.
             : new SimpleWebSource(LatestDownloadBaseUrl, downloader, timeout: 0.5);
         _mgr = new UpdateManager(source);
+        if (_mgr.IsInstalled && _mgr.UpdatePendingRestart is { } prepared)
+        {
+            _prepared = prepared;
+            _downloadReady = true;
+            _downloadProgress = 100;
+            LastCheck = new(UpdateCheckKind.UpdateAvailable, CurrentVersionDisplay,
+                prepared.Version.ToString(), "更新已就绪");
+        }
     }
 
     public bool IsInstalled => _mgr.IsInstalled;
@@ -76,6 +87,26 @@ public sealed class AppUpdateService
 
     public async Task<UpdateCheckOutcome> CheckAsync(CancellationToken ct = default)
     {
+        await _checkGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (IsDownloading && LastCheck is { } downloading) return downloading;
+            var previous = LastCheck;
+            var result = await CheckCoreAsync(ct).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_downloadReady && _prepared is not null && result.Kind != UpdateCheckKind.UpdateAvailable
+                    && previous?.Kind == UpdateCheckKind.UpdateAvailable)
+                    result = LastCheck = previous;
+            }
+            RaiseStateChanged();
+            return result;
+        }
+        finally { _checkGate.Release(); }
+    }
+
+    private async Task<UpdateCheckOutcome> CheckCoreAsync(CancellationToken ct)
+    {
         if (!_mgr.IsInstalled)
         {
             return LastCheck = new UpdateCheckOutcome(
@@ -94,6 +125,7 @@ public sealed class AppUpdateService
                 .ConfigureAwait(false);
             if (completed != checkTask)
             {
+                ct.ThrowIfCancellationRequested();
                 return LastCheck = new UpdateCheckOutcome(
                     UpdateCheckKind.Failed,
                     CurrentVersionDisplay,
@@ -106,12 +138,11 @@ public sealed class AppUpdateService
             {
                 _pending = info;
                 // New remote version invalidates a previous preload.
-                if (info is null
-                    || (_downloadReady
-                        && LastCheck?.RemoteVersion is { } prev
-                        && prev != info.TargetFullRelease.Version.ToString()))
+                if (info is not null && _downloadReady && _prepared is { } prepared
+                    && prepared.Version.ToString() != info.TargetFullRelease.Version.ToString())
                 {
                     _downloadReady = false;
+                    _prepared = null;
                     _downloadProgress = 0;
                     _downloadError = null;
                 }
@@ -153,7 +184,51 @@ public sealed class AppUpdateService
         }
     }
 
-    public void StartBackgroundDownload()
+    public void SetAutomaticUpdates(bool enabled)
+    {
+        lock (_gate)
+        {
+            if (!enabled)
+            {
+                _automatic?.Cancel();
+                _automatic?.Dispose();
+                _automatic = null;
+                return;
+            }
+            if (_automatic is not null || !IsInstalled) return;
+            _automatic = new CancellationTokenSource();
+            var token = _automatic.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                    while (!token.IsCancellationRequested)
+                    {
+                        var delay = TimeSpan.FromHours(6);
+                        if (!IsDownloadReady)
+                        {
+                            var check = await CheckAsync(token).ConfigureAwait(false);
+                            if (check.Kind == UpdateCheckKind.UpdateAvailable && !token.IsCancellationRequested)
+                            {
+                                StartBackgroundDownload(token);
+                                while (IsDownloading)
+                                    await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                            }
+                            if (!IsDownloadReady && check.Kind != UpdateCheckKind.UpToDate
+                                && check.Kind != UpdateCheckKind.NotInstalled)
+                                delay = TimeSpan.FromMinutes(5);
+                        }
+                        await Task.Delay(delay, token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex) { Debug.WriteLine("Automatic update check: " + ex); }
+            });
+        }
+    }
+
+    public void StartBackgroundDownload(CancellationToken ct = default)
     {
         UpdateInfo? info;
         int seq;
@@ -182,12 +257,13 @@ public sealed class AppUpdateService
                             _downloadProgress = p;
                         }
                         RaiseStateChanged();
-                    }).ConfigureAwait(false);
+                    }, ct).ConfigureAwait(false);
 
                 lock (_gate)
                 {
                     if (seq != _downloadSeq) return;
                     _downloadReady = true;
+                    _prepared = info.TargetFullRelease;
                     _downloading = false;
                     _downloadProgress = 100;
                     _downloadError = null;
@@ -202,7 +278,7 @@ public sealed class AppUpdateService
                     if (seq != _downloadSeq) return;
                     _downloading = false;
                     _downloadReady = false;
-                    _downloadError = ex.Message;
+                    _downloadError = ct.IsCancellationRequested ? null : ex.Message;
                 }
                 RaiseStateChanged();
             }
@@ -219,6 +295,13 @@ public sealed class AppUpdateService
 
         try
         {
+            VelopackAsset? prepared;
+            lock (_gate) prepared = _prepared;
+            if (prepared is not null)
+            {
+                _mgr.ApplyUpdatesAndRestart(prepared);
+                return new UpdateApplyOutcome(true, "正在安装更新并重启…");
+            }
             var info = _pending ?? await _mgr.CheckForUpdatesAsync().ConfigureAwait(false);
             if (info is null)
                 return new UpdateApplyOutcome(false, "当前已是最新版本");
@@ -247,6 +330,7 @@ public sealed class AppUpdateService
                 lock (_gate)
                 {
                     _downloadReady = true;
+                    _prepared = info.TargetFullRelease;
                     _downloading = false;
                     _downloadProgress = 100;
                 }
@@ -266,6 +350,32 @@ public sealed class AppUpdateService
             }
             RaiseStateChanged();
             return new UpdateApplyOutcome(false, "更新失败: " + ex.Message);
+        }
+    }
+
+    public void ApplyOnExitIfReady()
+    {
+        VelopackAsset? prepared;
+        lock (_gate) prepared = _downloadReady ? _prepared : null;
+        if (prepared is null || !_mgr.IsInstalled) return;
+        try { _mgr.WaitExitThenApplyUpdates(prepared, silent: true, restart: false); }
+        catch (Exception ex) { Debug.WriteLine("Update on exit: " + ex); }
+    }
+
+    public bool ApplyOnStartupIfReady()
+    {
+        VelopackAsset? prepared;
+        lock (_gate) prepared = _downloadReady ? _prepared : null;
+        if (prepared is null || !_mgr.IsInstalled) return false;
+        try
+        {
+            _mgr.ApplyUpdatesAndRestart(prepared);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("Update on startup: " + ex);
+            return false;
         }
     }
 

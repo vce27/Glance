@@ -30,6 +30,7 @@ public sealed partial class WordCaptureWindow : Window
     private string _speakText = "";
     private string _phonetic = "";
     private string _meaningJoined = "";
+    private DictLookup? _lookup;
     private bool _pinned;
     private bool _syncingFavorite;
     private bool _pointerOverPanel;
@@ -91,6 +92,7 @@ public sealed partial class WordCaptureWindow : Window
         _speakText = text.Trim();
         _phonetic = "";
         _meaningJoined = "";
+        _lookup = null;
         _openX = screenX;
         _openY = screenY;
         ResetPin();
@@ -203,6 +205,7 @@ public sealed partial class WordCaptureWindow : Window
             return;
         }
 
+        _lookup = hit;
         if (!string.IsNullOrWhiteSpace(hit.Headword))
         {
             HeadwordText.Text = hit.Headword;
@@ -390,7 +393,7 @@ public sealed partial class WordCaptureWindow : Window
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpShowWindow = 0x0040;
 
-    private void OnFavoriteClick(object sender, RoutedEventArgs e)
+    private async void OnFavoriteClick(object sender, RoutedEventArgs e)
     {
         if (_syncingFavorite) return;
         var word = _speakText.Trim();
@@ -405,15 +408,15 @@ public sealed partial class WordCaptureWindow : Window
             var on = FavoriteButton.IsChecked == true;
             if (on)
             {
-                AppServices.Current.Wordbook.Upsert(word, _meaningJoined, _phonetic);
-                ApplyFavoriteGlyphs(true);
+                await AppServices.Current.SaveWordAsync(word, _meaningJoined, _phonetic, _lookup);
+                if (_speakText == word) ApplyFavoriteGlyphs(AppServices.Current.Wordbook.Contains(word));
             }
             else
             {
                 AppServices.Current.Wordbook.RemoveByWord(word);
                 ApplyFavoriteGlyphs(false);
             }
-            AppServices.Current.NotifyWordbookChanged();
+            if (!on) AppServices.Current.NotifyWordbookChanged();
         }
         catch
         {

@@ -7,6 +7,18 @@ namespace Glance.Tests;
 public class YoudaoDictParseTests
 {
     [Fact]
+    public void Parse_keeps_all_parts_and_parts_of_speech()
+    {
+        var entries = Enumerable.Range(0, 12)
+            .Select(i => new { pos = "pos" + i, tran = "一；二；三；四；五；六" });
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new { ec = new { word = new { trs = entries } } }));
+        var hit = YoudaoDictClient.ParseRoot(doc.RootElement, "test");
+        Assert.NotNull(hit);
+        Assert.Equal(12, hit!.Senses.Count);
+        Assert.Contains("六", hit.Senses[0].Meaning);
+    }
+
+    [Fact]
     public void Ce_caihong_has_pos_and_multi_sense_gloss_like_youdao()
     {
         var json = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "youdao-ce-caihong.json"));

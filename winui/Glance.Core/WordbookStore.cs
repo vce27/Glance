@@ -9,6 +9,8 @@ public sealed class WordbookEntry
     public string Translation { get; set; } = "";
     /// <summary>IPA / pinyin display, e.g. "美 /həˈloʊ/  英 /həˈləʊ/" or "nǐ hǎo".</summary>
     public string Phonetic { get; set; } = "";
+    public List<DictSense> Senses { get; set; } = [];
+    public List<string> Alternatives { get; set; } = [];
     public long AddedAtUnix { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 }
 
@@ -60,7 +62,7 @@ public sealed class WordbookStore
     }
 
     /// <summary>Add or refresh translation for the same word (case-insensitive).</summary>
-    public WordbookEntry Upsert(string word, string translation, string? phonetic = null)
+    public WordbookEntry Upsert(string word, string translation, string? phonetic = null, DictLookup? lookup = null)
     {
         word = word.Trim();
         translation = translation.Trim();
@@ -79,6 +81,7 @@ public sealed class WordbookStore
                     existing.Translation = translation;
                 if (!string.IsNullOrEmpty(phonetic))
                     existing.Phonetic = phonetic;
+                ApplyLookup(existing, lookup);
                 existing.AddedAtUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 list.Remove(existing);
                 list.Insert(0, existing);
@@ -87,10 +90,42 @@ public sealed class WordbookStore
             }
 
             var entry = new WordbookEntry { Word = word, Translation = translation, Phonetic = phonetic };
+            ApplyLookup(entry, lookup);
             list.Insert(0, entry);
             SaveUnlocked(list);
             return entry;
         }
+    }
+
+    public bool UpdateLookup(string id, DictLookup lookup)
+    {
+        lock (_gate)
+        {
+            var entries = LoadUnlocked();
+            var entry = entries.FirstOrDefault(e => e.Id == id);
+            if (entry is null) return false;
+            ApplyLookup(entry, lookup);
+            SaveUnlocked(entries);
+            return true;
+        }
+    }
+
+    private static void ApplyLookup(WordbookEntry entry, DictLookup? lookup)
+    {
+        if (lookup is null) return;
+        if (lookup.Senses.Count > 0) entry.Senses = lookup.Senses.ToList();
+        if (lookup.Alternatives.Count > 0) entry.Alternatives = lookup.Alternatives.ToList();
+        if (!string.IsNullOrWhiteSpace(lookup.Phonetic)) entry.Phonetic = lookup.Phonetic;
+    }
+
+    public static string FormatSenses(WordbookEntry entry)
+    {
+        var lines = (entry.Senses ?? []).Where(s => !string.IsNullOrWhiteSpace(s.Meaning))
+            .Select(s => string.IsNullOrWhiteSpace(s.Pos) ? s.Meaning : $"{s.Pos}  {s.Meaning}").ToList();
+        if (lines.Count == 0 && !string.IsNullOrWhiteSpace(entry.Translation)) lines.Add(entry.Translation);
+        if (entry.Alternatives is { Count: > 0 })
+            lines.Add("网络  " + string.Join(" / ", entry.Alternatives));
+        return string.Join("\n", lines);
     }
 
     public bool Remove(string id)
@@ -123,6 +158,7 @@ public sealed class WordbookStore
     {
         var tmp = _file + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(entries, ConfigStore.JsonOptions));
-        File.Move(tmp, _file, overwrite: true);
+        if (File.Exists(_file)) File.Replace(tmp, _file, null);
+        else File.Move(tmp, _file);
     }
 }

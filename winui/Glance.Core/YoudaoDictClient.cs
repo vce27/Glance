@@ -114,19 +114,11 @@ public sealed class YoudaoDictClient
             UkPhone = uk?.Trim() ?? "",
             UsPhone = us?.Trim() ?? "",
             Senses = senses
-                .Select(s => new DictSense { Pos = s.Pos, Meaning = ShortenMeaning(s.Meaning, 4) })
-                .Take(8)
+                .Where(s => !string.IsNullOrWhiteSpace(s.Meaning))
+                .DistinctBy(s => (s.Pos, s.Meaning))
                 .ToList(),
-            Alternatives = DedupPreserve(alts, text).Take(6).ToList(),
+            Alternatives = DedupPreserve(alts, text).ToList(),
         };
-    }
-
-    private static string ShortenMeaning(string meaning, int maxParts)
-    {
-        if (string.IsNullOrWhiteSpace(meaning) || maxParts <= 0) return meaning;
-        var parts = meaning.Split(['；', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length <= maxParts) return meaning.Trim();
-        return string.Join("；", parts.Take(maxParts));
     }
 
     private static string FormatPhonetic(string? us, string? uk, string? phone)

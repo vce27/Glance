@@ -11,7 +11,7 @@
 
     <Grid
         x:Name="LayoutRoot"
-        Padding="16,10,16,12"
+        Padding="12,10,12,12"
         RowSpacing="0"
         VerticalAlignment="Top">
         <Grid.RowDefinitions>
@@ -22,7 +22,7 @@
         </Grid.RowDefinitions>
 
         <!-- Toolbar -->
-        <Grid ColumnSpacing="6">
+        <Grid ColumnSpacing="4">
             <Grid.ColumnDefinitions>
                 <!-- Auto 语言框，避免和 spacer 抢 * 导致「自动检」截断 -->
                 <ColumnDefinition Width="Auto" />
@@ -35,7 +35,7 @@
             <ComboBox
                 x:Name="FromLangBox"
                 Grid.Column="0"
-                Width="124"
+                Width="100"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
             <Button
@@ -58,14 +58,14 @@
             <ComboBox
                 x:Name="ToLangBox"
                 Grid.Column="2"
-                Width="120"
+                Width="100"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
 
             <StackPanel
                 Grid.Column="4"
                 Orientation="Horizontal"
-                Spacing="4"
+                Spacing="2"
                 VerticalAlignment="Center">
                 <ToggleButton
                     x:Name="WordCaptureButton"
@@ -133,16 +133,16 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8"
-                VerticalAlignment="Top">
+                VerticalAlignment="Stretch">
                 <Grid Padding="12,10,10,6" RowSpacing="4">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
+                    <StackPanel x:Name="InputContentArea" MinHeight="80" Spacing="2">
                     <TextBox
                         x:Name="InputBox"
-                        MinHeight="80"
+                        MinHeight="24"
                         MaxHeight="160"
                         PlaceholderText="输入或粘贴要翻译的文本…"
                         Style="{StaticResource GlancePaneTextBoxStyle}"
@@ -160,13 +160,13 @@
                     </TextBox>
                     <TextBlock
                         x:Name="InputPinyinText"
-                        Grid.Row="1"
                         FontSize="13"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         TextWrapping="Wrap"
                         Visibility="Collapsed" />
+                    </StackPanel>
                     <StackPanel
-                        Grid.Row="2"
+                        Grid.Row="1"
                         HorizontalAlignment="Right"
                         Orientation="Horizontal"
                         Spacing="2">
@@ -213,17 +213,17 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8"
-                VerticalAlignment="Top">
+                VerticalAlignment="Stretch">
                 <Grid Padding="12,10,10,6" RowSpacing="4">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
+                    <StackPanel x:Name="OutputContentArea" MinHeight="80" Spacing="2">
                     <TextBox
                         x:Name="OutputBox"
                         MaxHeight="160"
-                        MinHeight="80"
+                        MinHeight="24"
                         IsReadOnly="True"
                         PlaceholderText=""
                         Style="{StaticResource GlancePaneTextBoxStyle}">
@@ -240,13 +240,13 @@
                     </TextBox>
                     <TextBlock
                         x:Name="OutputPinyinText"
-                        Grid.Row="1"
                         FontSize="13"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         TextWrapping="Wrap"
                         Visibility="Collapsed" />
+                    </StackPanel>
                     <StackPanel
-                        Grid.Row="2"
+                        Grid.Row="1"
                         HorizontalAlignment="Right"
                         Orientation="Horizontal"
                         Spacing="2">
@@ -288,16 +288,20 @@
             CornerRadius="8"
             VerticalAlignment="Top"
             Visibility="Collapsed">
-            <StackPanel Spacing="4">
-                <TextBlock
-                    x:Name="DictPhoneticText"
-                    FontSize="14"
-                    LineHeight="20"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    TextWrapping="NoWrap"
-                    Visibility="Collapsed" />
+            <StackPanel Spacing="6">
+                <StackPanel x:Name="DictHeader" Orientation="Horizontal" Spacing="10">
+                    <TextBlock FontSize="13" FontWeight="SemiBold" Text="词典" />
+                    <TextBlock
+                        x:Name="DictPhoneticText"
+                        FontSize="13"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="NoWrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
                 <!-- StackPanel hugs rows; ItemsControl DesiredSize was leaving empty card space. -->
                 <StackPanel x:Name="DictSenseList" Spacing="4" Visibility="Collapsed" />
+                <HyperlinkButton x:Name="DictExpandButton" Content="展开全部释义" FontSize="12"
+                                 Padding="0" Click="OnExpandDict" Visibility="Collapsed" />
             </StackPanel>
         </Border>
 

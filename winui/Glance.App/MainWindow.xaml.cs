@@ -7,7 +7,7 @@ namespace Glance.App;
 public sealed partial class MainWindow : Window
 {
     private bool _allowClose;
-    private const double FallbackWidthDip = 680;
+    private const double FallbackWidthDip = 512;
 
     public MainWindow()
     {

@@ -181,6 +181,7 @@ public sealed partial class SettingsPage : Page
             prev.CopyHotkey = nextCopy ?? "";
             prev.PopupShortcut = nextPopup;
         });
+        _services.Updates.SetAutomaticUpdates(_settings.AutoCheckUpdates);
 
         if (conflict)
         {
@@ -438,90 +439,44 @@ public sealed partial class SettingsPage : Page
         var updates = _services.Updates;
         var outcome = updates.LastCheck;
         var available = outcome?.Kind == UpdateCheckKind.UpdateAvailable;
-
-        if (outcome is null)
-        {
-            UpdateStatusText.Text = $"当前版本 {updates.CurrentVersionDisplay}";
-            UpdateNotesText.Visibility = Visibility.Collapsed;
-            ApplyUpdateButton.Visibility = Visibility.Collapsed;
-            ManualDownloadButton.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        if (available && !string.IsNullOrWhiteSpace(outcome.Notes))
-        {
-            UpdateNotesText.Text = "更新说明：\n" + outcome.Notes;
-            UpdateNotesText.Visibility = Visibility.Visible;
-        }
-        else if (available)
-        {
-            UpdateNotesText.Text = "";
-            UpdateNotesText.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            UpdateNotesText.Text = "";
-            UpdateNotesText.Visibility = Visibility.Collapsed;
-        }
-
-        if (!available)
-        {
-            UpdateStatusText.Text = outcome.Message + $"（v{outcome.CurrentVersion}）";
-            ApplyUpdateButton.Visibility = Visibility.Collapsed;
-            ManualDownloadButton.Visibility =
-                outcome.Kind is UpdateCheckKind.Failed or UpdateCheckKind.NotInstalled
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
-            return;
-        }
-
-        ApplyUpdateButton.Visibility = Visibility.Visible;
-        ManualDownloadButton.Visibility = Visibility.Visible;
-        ApplyUpdateButton.IsEnabled = !_updateApplying && !updates.IsDownloading;
-
-        if (updates.IsDownloadReady)
-        {
-            UpdateStatusText.Text =
-                $"新版本 v{outcome.RemoteVersion} 已下载完成（当前 v{outcome.CurrentVersion}），点「安装并重启」即可";
-            ApplyUpdateButton.Content = "安装并重启";
-        }
-        else if (updates.IsDownloading)
-        {
-            UpdateStatusText.Text =
-                $"发现新版本 v{outcome.RemoteVersion}，正在后台下载… {updates.DownloadProgress}%";
-            ApplyUpdateButton.Content = "下载中…";
-        }
-        else if (!string.IsNullOrWhiteSpace(updates.DownloadError))
-        {
-            UpdateStatusText.Text =
-                $"发现新版本 v{outcome.RemoteVersion}，自动下载失败：{updates.DownloadError}。可重试安装或手动下载";
-            ApplyUpdateButton.Content = "重试下载并安装";
-            ApplyUpdateButton.IsEnabled = !_updateApplying;
-        }
-        else
-        {
-            UpdateStatusText.Text =
-                $"发现新版本 v{outcome.RemoteVersion}（当前 v{outcome.CurrentVersion}），点「下载并安装」开始";
-            ApplyUpdateButton.Content = "下载并安装";
-        }
+        UpdateNotesPanel.Visibility = available && !string.IsNullOrWhiteSpace(outcome?.Notes)
+            ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNotesText.Text = outcome?.Notes ?? "";
+        UpdateProgressBar.Visibility = updates.IsDownloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgressBar.IsIndeterminate = updates.IsDownloading && updates.DownloadProgress == 0;
+        UpdateProgressBar.Value = updates.DownloadProgress;
+        ApplyUpdateButton.Visibility = available && !updates.IsDownloading ? Visibility.Visible : Visibility.Collapsed;
+        ApplyUpdateButton.IsEnabled = !_updateApplying;
+        ApplyUpdateButton.Content = updates.IsDownloadReady ? "立即重启更新"
+            : string.IsNullOrWhiteSpace(updates.DownloadError) ? "后台下载" : "重试下载";
+        ManualDownloadButton.Visibility = outcome?.Kind is UpdateCheckKind.Failed or UpdateCheckKind.NotInstalled
+            || !string.IsNullOrWhiteSpace(updates.DownloadError) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStatusText.Text = available
+            ? updates.IsDownloadReady ? $"v{outcome!.RemoteVersion} 已就绪" + (AutoUpdateSwitch.IsOn ? "，退出时自动安装" : "")
+                : updates.IsDownloading ? (updates.DownloadProgress == 0
+                    ? $"正在连接并准备下载 v{outcome!.RemoteVersion}…"
+                    : $"正在后台下载 v{outcome!.RemoteVersion} · {updates.DownloadProgress}%")
+                : !string.IsNullOrWhiteSpace(updates.DownloadError) ? $"v{outcome!.RemoteVersion} 下载失败，可重试"
+                : $"发现 v{outcome!.RemoteVersion}"
+            : outcome?.Kind switch
+            {
+                UpdateCheckKind.UpToDate => $"当前版本 v{updates.CurrentVersionDisplay} · 已是最新",
+                UpdateCheckKind.Failed => "检查失败，请稍后重试",
+                UpdateCheckKind.NotInstalled => $"v{updates.CurrentVersionDisplay} · 开发版不支持自动更新",
+                _ => $"当前版本 v{updates.CurrentVersionDisplay}",
+            };
     }
 
     private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
     {
-        // Already downloaded — one click installs.
-        if (_services.Updates.IsDownloadReady
-            && _services.Updates.LastCheck?.Kind == UpdateCheckKind.UpdateAvailable)
-        {
-            OnApplyUpdateClick(sender, e);
-            return;
-        }
-
         CheckUpdateButton.IsEnabled = false;
         ApplyUpdateButton.IsEnabled = false;
         UpdateStatusText.Text = "正在检查更新…";
         try
         {
             var outcome = await _services.Updates.CheckAsync();
+            if (outcome.Kind == UpdateCheckKind.UpdateAvailable)
+                _services.Updates.StartBackgroundDownload();
             RefreshUpdateUi();
             SetLocalStatus(outcome.Kind switch
             {
@@ -543,6 +498,12 @@ public sealed partial class SettingsPage : Page
     private async void OnApplyUpdateClick(object sender, RoutedEventArgs e)
     {
         var ready = _services.Updates.IsDownloadReady;
+        if (!ready)
+        {
+            _services.Updates.StartBackgroundDownload();
+            RefreshUpdateUi();
+            return;
+        }
         var confirm = new ContentDialog
         {
             Title = "安装更新",

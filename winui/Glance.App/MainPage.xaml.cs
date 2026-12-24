@@ -61,6 +61,9 @@ public sealed partial class MainPage : Page
     private bool _ttsPlaying;
     private Button? _ttsActiveButton;
     private string _phonetic = "";
+    private DictLookup? _dictLookup;
+    private List<DictSenseRow> _dictRows = [];
+    private bool _dictExpanded;
     private int _phoneticSeq;
     private bool _swapSpinning;
 
@@ -108,8 +111,6 @@ public sealed partial class MainPage : Page
         _services.WordbookChanged += OnWordbookChanged;
         _loadingUi = false;
 
-        if (_settings.AutoCheckUpdates)
-            _ = AutoCheckUpdatesAsync();
     }
 
     private void OnStatusChanged(string message) => DispatcherQueue.TryEnqueue(() => SetStatus(message));
@@ -340,7 +341,7 @@ public sealed partial class MainPage : Page
     private void OnWordbookClick(object sender, RoutedEventArgs e) => _services.ShowWordbookWindow();
     private void OnHistoryClick(object sender, RoutedEventArgs e) => _services.ShowHistoryWindow();
 
-    private void OnSaveWordClick(object sender, RoutedEventArgs e)
+    private async void OnSaveWordClick(object sender, RoutedEventArgs e)
     {
         if (_syncingFavorite) return;
 
@@ -357,9 +358,13 @@ public sealed partial class MainPage : Page
         {
             if (SaveWordButton.IsChecked == true)
             {
-                _services.Wordbook.Upsert(word, translation, _phonetic);
-                ApplyFavoriteUi(true);
-                SetStatus("已加入生词本");
+                await _services.SaveWordAsync(word, translation, _phonetic, _dictLookup);
+                if ((InputBox.Text ?? "").Trim() == word)
+                {
+                    var saved = _services.Wordbook.Contains(word);
+                    ApplyFavoriteUi(saved);
+                    if (saved) SetStatus("已加入生词本");
+                }
             }
             else
             {
@@ -367,7 +372,7 @@ public sealed partial class MainPage : Page
                 ApplyFavoriteUi(false);
                 SetStatus("已移出生词本");
             }
-            _services.NotifyWordbookChanged();
+            if (SaveWordButton.IsChecked != true) _services.NotifyWordbookChanged();
         }
         catch (Exception ex)
         {
@@ -390,16 +395,6 @@ public sealed partial class MainPage : Page
         SaveWordIcon.Glyph = on ? GlyphStarFill : GlyphStar;
         ToolTipService.SetToolTip(SaveWordButton, on ? "已收藏 · 再点取消" : "加入生词本");
         _syncingFavorite = false;
-    }
-
-    private async Task AutoCheckUpdatesAsync()
-    {
-        var outcome = await _services.Updates.CheckAsync();
-        if (outcome.Kind != UpdateCheckKind.UpdateAvailable)
-            return;
-
-        // Check-only on startup — download starts from Settings when the user installs.
-        _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}，打开设置安装");
     }
 
     private async void OnCaptureClick(object sender, RoutedEventArgs e)
@@ -522,6 +517,8 @@ public sealed partial class MainPage : Page
 
     private void OnInputChanged(object sender, TextChangedEventArgs e)
     {
+        _dictLookup = null;
+        _phonetic = "";
         SyncFavoriteButton();
         if (_suppressInputTranslate) return;
         _translateSeq++;
@@ -657,11 +654,15 @@ public sealed partial class MainPage : Page
 
     private void ClearDict()
     {
+        _dictLookup = null;
         _phonetic = "";
         DictPhoneticText.Text = "";
         DictPhoneticText.Visibility = Visibility.Collapsed;
         SetSidePinyin(InputPinyinText, "");
         DictSenseList.Children.Clear();
+        _dictRows.Clear();
+        _dictExpanded = false;
+        DictExpandButton.Visibility = Visibility.Collapsed;
         DictSenseList.Visibility = Visibility.Collapsed;
         DictPanel.Visibility = Visibility.Collapsed;
         if (AppServices.Current.MainWindow is MainWindow win)
@@ -676,6 +677,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        _dictLookup = hit;
         _phonetic = hit.Phonetic ?? "";
         var input = InputBox.Text?.Trim() ?? "";
         var inputIsHan = LooksChinese(input);
@@ -712,18 +714,16 @@ public sealed partial class MainPage : Page
                 Meaning = s.Meaning,
             })
             .ToList();
-        if (hit.Alternatives.Count > 0)
+        var extra = hit.Alternatives.Where(alt => !hit.Senses.Any(s =>
+            s.Meaning.Contains(alt, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (extra.Count > 0)
         {
-            var altText = string.Join(" / ", hit.Alternatives.Take(5));
-            // Skip if the only alt duplicates the first sense headword.
-            var first = hit.Senses.FirstOrDefault()?.Meaning ?? "";
-            var dupOnly = hit.Alternatives.Count == 1 &&
-                          first.StartsWith(hit.Alternatives[0], StringComparison.OrdinalIgnoreCase);
-            if (!dupOnly)
-                senses.Add(new DictSenseRow { Pos = "网络", Meaning = altText });
+            senses.Add(new DictSenseRow { Pos = "网络", Meaning = string.Join(" / ", extra) });
         }
 
-        PopulateDictSenses(senses);
+        _dictRows = senses;
+        _dictExpanded = false;
+        ShowDictRows();
         DictSenseList.Visibility = senses.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         DictPanel.Visibility = senses.Count > 0
@@ -737,6 +737,20 @@ public sealed partial class MainPage : Page
             // One deferred pass after arrange so LaidOutContentHeight second-shrink can run.
             DispatcherQueue.TryEnqueue(() => win.SnapToContent());
         }
+    }
+
+    private void ShowDictRows()
+    {
+        PopulateDictSenses(_dictExpanded ? _dictRows : _dictRows.Take(3).ToList());
+        DictExpandButton.Visibility = _dictRows.Count > 3 ? Visibility.Visible : Visibility.Collapsed;
+        DictExpandButton.Content = _dictExpanded ? "收起释义" : "展开全部释义";
+    }
+
+    private void OnExpandDict(object sender, RoutedEventArgs e)
+    {
+        _dictExpanded = !_dictExpanded;
+        ShowDictRows();
+        if (AppServices.Current.MainWindow is MainWindow win) win.SnapToContent();
     }
 
     private void PopulateDictSenses(IReadOnlyList<DictSenseRow> senses)
@@ -755,8 +769,8 @@ public sealed partial class MainPage : Page
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var pos = new TextBlock
             {
-                MinWidth = 40,
-                FontSize = 14,
+                MinWidth = 36,
+                FontSize = 13,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Text = s.Pos ?? "",
             };
@@ -767,8 +781,7 @@ public sealed partial class MainPage : Page
                 FontSize = 14,
                 Opacity = 0.9,
                 Text = s.Meaning ?? "",
-                TextWrapping = TextWrapping.NoWrap,
-                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.Wrap,
             };
             Grid.SetColumn(meaning, 1);
             row.Children.Add(pos);
@@ -881,16 +894,25 @@ public sealed partial class MainPage : Page
     /// </summary>
     internal void FitPanesForSnap(double pageWidthDip)
     {
-        var colW = Math.Max(80, (pageWidthDip - 32 - 10) / 2);
+        var colW = Math.Max(80, (pageWidthDip - LayoutRoot.Padding.Left - LayoutRoot.Padding.Right - 10) / 2);
         var wrap = Math.Max(60, colW - 28);
         const double maxH = 160;
         // Short text hugs content; floor only keeps a tap-friendly empty pane.
-        const double floor = 80;
-        var h = Math.Max(
-            ProbePaneTextHeight(InputBox, wrap, maxH, floor),
-            ProbePaneTextHeight(OutputBox, wrap, maxH, floor));
-        InputBox.Height = h;
-        OutputBox.Height = h;
+        double PinyinHeight(TextBlock pinyin)
+        {
+            if (pinyin.Visibility != Visibility.Visible) return 0;
+            pinyin.Measure(new Windows.Foundation.Size(wrap, double.PositiveInfinity));
+            return pinyin.DesiredSize.Height + 2;
+        }
+        var inputPinyin = PinyinHeight(InputPinyinText);
+        var outputPinyin = PinyinHeight(OutputPinyinText);
+        var inputH = ProbePaneTextHeight(InputBox, wrap, maxH, inputPinyin > 0 ? 24 : 80);
+        var outputH = ProbePaneTextHeight(OutputBox, wrap, maxH, outputPinyin > 0 ? 24 : 80);
+        var shared = Math.Max(80, Math.Max(inputH + inputPinyin, outputH + outputPinyin));
+        InputContentArea.MinHeight = shared;
+        OutputContentArea.MinHeight = shared;
+        InputBox.Height = inputPinyin > 0 ? inputH : shared;
+        OutputBox.Height = outputPinyin > 0 ? outputH : shared;
     }
 
     private void FitDictListHeight()
@@ -900,68 +922,33 @@ public sealed partial class MainPage : Page
     }
 
     private double MeasurePaneRowHeight(double innerW)
-    {
-        var colW = Math.Max(80, (innerW - 10) / 2);
-        var wrap = Math.Max(60, colW - 28);
-        return Math.Max(
-            MeasureOnePaneHeight(InputBox, InputPinyinText, wrap),
-            MeasureOnePaneHeight(OutputBox, OutputPinyinText, wrap));
-    }
-
-    /// <summary>
-    /// Border, padding, text, optional pinyin and action row.
-    /// </summary>
-    private static double MeasureOnePaneHeight(TextBox box, TextBlock pinyin, double wrapWidthDip)
-    {
-        const double border = 2;
-        const double padTop = 10;
-        const double padBottom = 6;
-        const double rowSpacing = 4;
-        const double actions = 32;
-
-        double h = border + padTop + padBottom + box.Height + actions;
-        var rows = 2; // textbox + actions
-        if (pinyin.Visibility == Visibility.Visible)
-        {
-            pinyin.InvalidateMeasure();
-            pinyin.Measure(new Windows.Foundation.Size(wrapWidthDip, double.PositiveInfinity));
-            h += Math.Max(16, pinyin.DesiredSize.Height);
-            rows = 3;
-        }
-
-        h += rowSpacing * (rows - 1);
-        return h;
-    }
+        // Both cards share a content height and a bottom-aligned action row.
+        => Math.Max(InputContentArea.MinHeight, OutputContentArea.MinHeight) + 2 + 10 + 6 + 4 + 32;
 
     private double MeasureDictPanelHeight(double innerW)
     {
         // Border 1×2 + Padding 10,10,10,8
         const double border = 2;
         const double padY = 18;
-        const double stackSpacing = 4;
-        double h = border + padY;
-        var parts = 0;
-
-        if (DictPhoneticText.Visibility == Visibility.Visible)
-        {
-            DictPhoneticText.InvalidateMeasure();
-            DictPhoneticText.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
-            h += Math.Max(18, DictPhoneticText.DesiredSize.Height);
-            parts++;
-        }
+        const double stackSpacing = 6;
+        DictHeader.InvalidateMeasure();
+        DictHeader.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+        double h = border + padY + Math.Max(18, DictHeader.DesiredSize.Height);
 
         if (DictSenseList.Visibility == Visibility.Visible && DictSenseList.Children.Count > 0)
         {
             DictSenseList.InvalidateMeasure();
             DictSenseList.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
-            h += Math.Max(
+            h += stackSpacing + Math.Max(
                 DictSenseList.Children.Count * DictSenseRowHeightDip,
                 DictSenseList.DesiredSize.Height);
-            parts++;
         }
 
-        if (parts > 1)
-            h += stackSpacing;
+        if (DictExpandButton.Visibility == Visibility.Visible)
+        {
+            DictExpandButton.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+            h += stackSpacing + DictExpandButton.DesiredSize.Height;
+        }
         return h;
     }
 
