@@ -116,13 +116,19 @@ jobs:
           Move-Item 'artifacts/velopack/Glance-win-Setup.exe' 'artifacts/velopack/Glance-win-VelopackSetup.exe' -Force
           Get-ChildItem artifacts/velopack | Format-Table Name, Length
 
-      - name: Build Setup (Watt-style WinUI shell)
+      - name: Build standalone Setup (Inno Setup)
         shell: pwsh
         run: |
           $ver = '${{ steps.ver.outputs.version }}'
           $inner = (Resolve-Path 'artifacts/velopack/Glance-win-VelopackSetup.exe').Path
           New-Item -ItemType Directory -Force -Path artifacts/release | Out-Null
-          & .\packaging\build-setup.ps1 -Version $ver -VelopackSetup $inner -OutDir artifacts\release
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          & $iscc "/DMyAppVersion=$ver" "/DVelopackSetup=$inner" 'packaging/installer/Glance.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed' }
           if (-not (Test-Path 'artifacts/release/Glance-win-Setup.exe')) {
             throw 'Glance.Setup did not produce artifacts/release/Glance-win-Setup.exe'
           }
