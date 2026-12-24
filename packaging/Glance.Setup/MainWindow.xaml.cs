@@ -90,7 +90,8 @@ public sealed partial class MainWindow : Window
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var folder = await picker.PickSingleFolderAsync();
         if (folder is null) return;
-        _installDir = Path.Combine(folder.Path, "Glance");
+        _installDir = string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder.Path)), "Glance", StringComparison.OrdinalIgnoreCase)
+            ? folder.Path : Path.Combine(folder.Path, "Glance");
         PathText.Text = _installDir;
     }
 

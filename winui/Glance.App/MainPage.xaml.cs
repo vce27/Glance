@@ -52,6 +52,7 @@ public sealed partial class MainPage : Page
     private readonly TtsPlayer _tts = new();
     private TranslatorSettings _settings = new();
     private int _translateSeq;
+    private CancellationTokenSource? _translateCts;
     private DispatcherTimer? _debounce;
     private DispatcherTimer? _statusClear;
     private bool _loadingUi;
@@ -70,7 +71,7 @@ public sealed partial class MainPage : Page
         ApplyTtsIcon(InputTtsButton, playing: false);
         ApplyTtsIcon(OutputTtsButton, playing: false);
         Loaded += OnLoaded;
-        Unloaded += (_, _) => _tts.Dispose();
+        Unloaded += OnUnloaded;
         _tts.MediaEnded += () => DispatcherQueue.TryEnqueue(ResetTtsButtons);
         _tts.MediaFailed += msg => DispatcherQueue.TryEnqueue(() =>
         {
@@ -101,18 +102,37 @@ public sealed partial class MainPage : Page
         ClearStatus();
         SyncFavoriteButton();
         _services.ApplyPin(_settings.PinOnTop);
-        _services.StatusChanged += msg => DispatcherQueue.TryEnqueue(() => SetStatus(msg));
-        _services.CaptureCompleted += result => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
-        _services.WordCaptureChanged += on => DispatcherQueue.TryEnqueue(() =>
-        {
-            WordCaptureButton.IsChecked = on;
-            ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
-        });
-        _services.WordbookChanged += () => DispatcherQueue.TryEnqueue(SyncFavoriteButton);
+        _services.StatusChanged += OnStatusChanged;
+        _services.CaptureCompleted += OnCaptureCompleted;
+        _services.WordCaptureChanged += OnWordCaptureChanged;
+        _services.WordbookChanged += OnWordbookChanged;
         _loadingUi = false;
 
         if (_settings.AutoCheckUpdates)
             _ = AutoCheckUpdatesAsync();
+    }
+
+    private void OnStatusChanged(string message) => DispatcherQueue.TryEnqueue(() => SetStatus(message));
+    private void OnCaptureCompleted(CaptureSessionResult result) => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
+    private void OnWordbookChanged() => DispatcherQueue.TryEnqueue(SyncFavoriteButton);
+    private void OnWordCaptureChanged(bool on) => DispatcherQueue.TryEnqueue(() =>
+        {
+            WordCaptureButton.IsChecked = on;
+            ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
+        });
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _services.StatusChanged -= OnStatusChanged;
+        _services.CaptureCompleted -= OnCaptureCompleted;
+        _services.WordCaptureChanged -= OnWordCaptureChanged;
+        _services.WordbookChanged -= OnWordbookChanged;
+        _debounce?.Stop();
+        _statusClear?.Stop();
+        _translateSeq++;
+        _translateCts?.Cancel();
+        _phoneticSeq++;
+        _tts.Dispose();
     }
 
     private void SetStatus(string? message, bool autoClear = false)
@@ -220,6 +240,7 @@ public sealed partial class MainPage : Page
 
     private void OnLangChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_loadingUi) return;
         PersistMainSettings();
         _ = TranslateNowAsync();
     }
@@ -317,6 +338,7 @@ public sealed partial class MainPage : Page
         => _services.ShowSettingsWindow();
 
     private void OnWordbookClick(object sender, RoutedEventArgs e) => _services.ShowWordbookWindow();
+    private void OnHistoryClick(object sender, RoutedEventArgs e) => _services.ShowHistoryWindow();
 
     private void OnSaveWordClick(object sender, RoutedEventArgs e)
     {
@@ -502,6 +524,8 @@ public sealed partial class MainPage : Page
     {
         SyncFavoriteButton();
         if (_suppressInputTranslate) return;
+        _translateSeq++;
+        _phoneticSeq++;
         _debounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _debounce.Tick -= DebounceTick;
         _debounce.Tick += DebounceTick;
@@ -552,6 +576,8 @@ public sealed partial class MainPage : Page
 
     private async Task TranslateNowAsync(bool force = false)
     {
+        _translateCts?.Cancel();
+        var seq = ++_translateSeq;
         var text = InputBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(text))
         {
@@ -562,7 +588,8 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var seq = ++_translateSeq;
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _translateCts = request;
         _ = RefreshDictAsync(text, seq);
         var engine = EngineLabel(_settings.TextTranslateEngine);
         try
@@ -573,10 +600,11 @@ public sealed partial class MainPage : Page
             SetStatus(force ? $"重新翻译中 · {engine}" : $"翻译中 · {engine}");
             var sw = Stopwatch.StartNew();
             var result = await _services.TranslateTextAsync(
-                text, LangValue(FromLangBox), LangValue(ToLangBox), settings);
+                text, LangValue(FromLangBox), LangValue(ToLangBox), settings, request.Token, bypassCache: force);
             sw.Stop();
             if (seq != _translateSeq) return;
             OutputBox.Text = result.TranslatedText;
+            _services.RecordHistory(text, result.TranslatedText);
 
             var pinyin = result.Transliteration?.Trim() ?? "";
             if (string.IsNullOrEmpty(pinyin) && LooksChinese(result.TranslatedText))
@@ -596,10 +624,18 @@ public sealed partial class MainPage : Page
             if (AppServices.Current.MainWindow is MainWindow win)
                 win.SnapToContent();
         }
+        catch (OperationCanceledException)
+        {
+            if (seq == _translateSeq) SetStatus("翻译超时，请点击重新翻译重试");
+        }
         catch (Exception ex)
         {
             if (seq != _translateSeq) return;
             SetStatus("翻译失败: " + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_translateCts, request)) _translateCts = null;
         }
     }
 
@@ -777,7 +813,7 @@ public sealed partial class MainPage : Page
     /// <summary>
     /// Intrinsic page height for SnapToContent.
     /// Fit TextBox/dict heights, pin TextBox.MaxHeight so WinUI cannot inflate DesiredSize,
-    /// then Measure LayoutRoot. Prefer min(measured, analytical) so neither path can leave a dead strip.
+    /// then measure LayoutRoot. Keep enough height for the full content.
     /// </summary>
     internal double MeasureTightContentHeight(double pageWidthDip)
     {
@@ -798,10 +834,11 @@ public sealed partial class MainPage : Page
             root.InvalidateMeasure();
             root.Measure(new Windows.Foundation.Size(pageWidthDip, double.PositiveInfinity));
             var measured = root.DesiredSize.Height;
-            // Both can err; the shorter one matches on-screen Top-aligned content.
-            if (measured > 40 && analytical > 40)
-                return Math.Min(measured, analytical);
-            return measured > 40 ? measured : analytical;
+            // WinUI can report an inflated DesiredSize for a TextBox before arrange.
+            // Accept the measured height only when it is close to the content estimate.
+            if (measured > 40 && measured <= analytical + 24)
+                return Math.Max(measured, analytical);
+            return analytical > 40 ? analytical : measured;
         }
         finally
         {
@@ -813,6 +850,7 @@ public sealed partial class MainPage : Page
     private double MeasureAnalyticalContentHeight(double pageWidthDip)
     {
         var root = LayoutRoot;
+        const double sectionSpacing = 10; // Margins on visible sections in MainPage.xaml.
         var innerW = Math.Max(1, pageWidthDip - root.Padding.Left - root.Padding.Right);
         double h = root.Padding.Top + root.Padding.Bottom;
 
@@ -823,16 +861,16 @@ public sealed partial class MainPage : Page
             h += toolbar.DesiredSize.Height;
         }
 
-        h += root.RowSpacing + MeasurePaneRowHeight(innerW);
+        h += sectionSpacing + MeasurePaneRowHeight(innerW);
 
         if (DictPanel.Visibility == Visibility.Visible)
-            h += root.RowSpacing + MeasureDictPanelHeight(innerW);
+            h += sectionSpacing + MeasureDictPanelHeight(innerW);
 
         if (StatusText.Visibility == Visibility.Visible)
         {
             StatusText.InvalidateMeasure();
             StatusText.Measure(new Windows.Foundation.Size(innerW, double.PositiveInfinity));
-            h += root.RowSpacing + StatusText.DesiredSize.Height;
+            h += sectionSpacing + StatusText.DesiredSize.Height;
         }
 
         return h;
@@ -843,12 +881,11 @@ public sealed partial class MainPage : Page
     /// </summary>
     internal void FitPanesForSnap(double pageWidthDip)
     {
-        // Page padding 14+14, column spacing 10, card inner padding ~24.
-        var colW = Math.Max(80, (pageWidthDip - 28 - 10) / 2);
-        var wrap = Math.Max(60, colW - 24);
+        var colW = Math.Max(80, (pageWidthDip - 32 - 10) / 2);
+        var wrap = Math.Max(60, colW - 28);
         const double maxH = 160;
         // Short text hugs content; floor only keeps a tap-friendly empty pane.
-        const double floor = 56;
+        const double floor = 80;
         var h = Math.Max(
             ProbePaneTextHeight(InputBox, wrap, maxH, floor),
             ProbePaneTextHeight(OutputBox, wrap, maxH, floor));
@@ -865,22 +902,21 @@ public sealed partial class MainPage : Page
     private double MeasurePaneRowHeight(double innerW)
     {
         var colW = Math.Max(80, (innerW - 10) / 2);
-        var wrap = Math.Max(60, colW - 24);
+        var wrap = Math.Max(60, colW - 28);
         return Math.Max(
             MeasureOnePaneHeight(InputBox, InputPinyinText, wrap),
             MeasureOnePaneHeight(OutputBox, OutputPinyinText, wrap));
     }
 
     /// <summary>
-    /// Border(1×2) + Padding(8 top, 4 bottom) + TextBox.Height + optional pinyin + action row(32)
-    /// + RowSpacing(2) between visible rows.
+    /// Border, padding, text, optional pinyin and action row.
     /// </summary>
     private static double MeasureOnePaneHeight(TextBox box, TextBlock pinyin, double wrapWidthDip)
     {
         const double border = 2;
-        const double padTop = 8;
-        const double padBottom = 4;
-        const double rowSpacing = 2;
+        const double padTop = 10;
+        const double padBottom = 6;
+        const double rowSpacing = 4;
         const double actions = 32;
 
         double h = border + padTop + padBottom + box.Height + actions;

@@ -394,7 +394,8 @@ internal sealed class WordCaptureService : IDisposable
             {
                 if (IsOwnProcessWindow(hwnd))
                     return null;
-                SendMessage(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero);
+                if (SendMessageTimeout(hwnd, WmCopy, IntPtr.Zero, IntPtr.Zero, 2, 150, out _) == IntPtr.Zero)
+                    return null;
                 stolen = SelectionClipboard.WaitForChangedUnicodeText(previous, attempts: 4, sleepMs: 8, out seqWhenStolen);
                 if (stolen is not null) return stolen;
                 hwnd = GetParent(hwnd);
@@ -459,7 +460,8 @@ internal sealed class WordCaptureService : IDisposable
     private static extern IntPtr GetParent(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    private static extern IntPtr SendMessageTimeout(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);

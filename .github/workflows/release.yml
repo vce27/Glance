@@ -62,6 +62,9 @@ jobs:
           Write-Host "Using notes: $notesPath"
           Get-Content $notesPath
 
+      - name: Run tests
+        run: dotnet test winui/Glance.Tests/Glance.Tests.csproj -c Release -p:Platform=x64
+
       - name: Publish WinUI (win-x64)
         run: |
           dotnet publish winui/Glance.App/Glance.App.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:PublishTrimmed=false -p:Version=${{ steps.ver.outputs.version }} -o publish/win-x64

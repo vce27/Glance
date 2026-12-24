@@ -58,11 +58,7 @@ public class CaptureSafetyTests
         var src = TestSource.Fixture("CaptureOverlayForm.cs");
         Assert.Contains("DrawCompareCard", src, StringComparison.Ordinal);
         Assert.Contains("DrawFrostedGlassCard", src, StringComparison.Ordinal);
-        Assert.Contains("* 1.10f", src, StringComparison.Ordinal);
-        var palette = TestSource.MethodBody(
-            src,
-            "(Color Fill, Color Ink, Color Border, Color Shadow) SampleComparePalette");
-        Assert.Contains("NativeTextReplace.SampleInkOrContrast", palette, StringComparison.Ordinal);
+        Assert.Contains("NativeTextReplace.ResultFontPixels(_pairs)", src, StringComparison.Ordinal);
         var layout = TestSource.MethodBody(src, "Rectangle LayoutTranslationCard");
         Assert.Contains("yAbove", layout, StringComparison.Ordinal);
         var measure = TestSource.MethodBody(src, "int MeasureTranslationHeight");
@@ -78,7 +74,7 @@ public class CaptureSafetyTests
         Assert.Contains("IntersectsWith", toolbar, StringComparison.Ordinal);
         var frost = TestSource.MethodBody(src, "void DrawFrostedGlassCard");
         // Tip samples selection wallpaper — never blit source glyphs under the card.
-        Assert.Contains("SampleBackground", frost, StringComparison.Ordinal);
+        Assert.Contains("CompareBackground", frost, StringComparison.Ordinal);
         Assert.DoesNotContain("src.Width / 10", frost, StringComparison.Ordinal);
     }
 
@@ -91,8 +87,7 @@ public class CaptureSafetyTests
             "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection, Color? ink = null)");
         Assert.Contains("DrawPlainTranslation", body, StringComparison.Ordinal);
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
-        Assert.Contains("!fillSelection", body, StringComparison.Ordinal);
-        Assert.Contains("TryDrawRegionTexts", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryDrawRegionTexts", body, StringComparison.Ordinal);
         // Explicit flag — do not infer fillSelection from Rectangle equality.
         Assert.Contains("fillSelection: true", src, StringComparison.Ordinal);
         Assert.Contains("fillSelection: false", src, StringComparison.Ordinal);
@@ -168,10 +163,8 @@ public class CaptureSafetyTests
             TestSource.Fixture("MainWindow.xaml.cs"),
             "public void SnapToContent");
         Assert.Contains("MeasureTightContentHeight", snap, StringComparison.Ordinal);
-        Assert.Contains("LaidOutContentHeight", snap, StringComparison.Ordinal);
-        // ExtendsContentIntoTitleBar + ResizeClient overshoots by TitleBar.Height (WinUI #9529).
-        Assert.Contains("TitleBar.Height", snap, StringComparison.Ordinal);
         Assert.Contains("desiredClientPx - titleBarPx", snap, StringComparison.Ordinal);
+        Assert.Contains("ResizeClient(new Windows.Graphics.SizeInt32(w, requestPx))", snap, StringComparison.Ordinal);
         var page = TestSource.Fixture("MainPage.xaml.cs");
         Assert.Contains("MeasureTightContentHeight", page, StringComparison.Ordinal);
         Assert.Contains("FitDictListHeight", page, StringComparison.Ordinal);
@@ -184,7 +177,7 @@ public class CaptureSafetyTests
         Assert.Contains("PopulateDictSenses", page, StringComparison.Ordinal);
         Assert.Contains("DictSenseRowHeightDip", page, StringComparison.Ordinal);
         // Empty panes must keep a fixed floor — not collapse to 28/32 every open.
-        Assert.Contains("const double floor = 56", page, StringComparison.Ordinal);
+        Assert.Contains("const double floor = 80", page, StringComparison.Ordinal);
     }
 
     [Fact]

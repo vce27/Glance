@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 
 namespace Glance.App;
@@ -38,11 +39,23 @@ public partial class App : Application
                 File.AppendAllText(log, $"[{DateTime.Now:o}] {e.Exception}\n\n");
             }
             catch { /* ignore */ }
-            e.Handled = true;
+            e.Handled = false;
         };
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try { LaunchMainWindow(); }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            MessageBoxW(IntPtr.Zero, "Glance 启动失败，请检查安装文件并重试。\n" + ex.Message, "Glance", 0x10);
+            _services.ReleaseSingleInstance();
+            Exit();
+        }
+    }
+
+    private void LaunchMainWindow()
     {
         if (!_services.TryTakeSingleInstance())
         {
@@ -51,8 +64,7 @@ public partial class App : Application
             return;
         }
 
-        var startMinimized = Environment.GetCommandLineArgs()
-            .Any(a => string.Equals(a, AppServices.SilentStartArg, StringComparison.OrdinalIgnoreCase));
+        var startMinimized = AppServices.ShouldStartMinimized(Environment.GetCommandLineArgs());
 
         var settings = _services.Store.LoadSettings();
         _window = new MainWindow();
@@ -61,4 +73,7 @@ public partial class App : Application
         if (!startMinimized)
             _window.Activate();
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hwnd, string text, string caption, uint type);
 }

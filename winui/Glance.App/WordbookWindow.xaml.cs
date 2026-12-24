@@ -19,7 +19,17 @@ public sealed partial class WordbookWindow : Window
 
     public void Refresh()
     {
-        var rows = AppServices.Current.Wordbook.Load()
+        List<WordbookEntry> entries;
+        try { entries = AppServices.Current.Wordbook.Load(); }
+        catch (IOException ex)
+        {
+            WordList.Visibility = Visibility.Collapsed;
+            EmptyText.Text = ex.Message;
+            EmptyText.Visibility = Visibility.Visible;
+            return;
+        }
+        EmptyText.Text = "还没有词条。在翻译窗口点星标收藏。";
+        var rows = entries
             .Select(e => new WordbookRow
             {
                 Id = e.Id,
@@ -50,7 +60,8 @@ public sealed partial class WordbookWindow : Window
     private void OnDeleteClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string id } || string.IsNullOrEmpty(id)) return;
-        if (!AppServices.Current.Wordbook.Remove(id)) return;
+        try { if (!AppServices.Current.Wordbook.Remove(id)) return; }
+        catch (IOException ex) { AppServices.Current.ReportStatus(ex.Message); return; }
         Refresh();
         AppServices.Current.NotifyWordbookChanged();
         AppServices.Current.ReportStatus("已从生词本删除");

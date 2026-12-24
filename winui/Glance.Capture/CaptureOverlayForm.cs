@@ -12,12 +12,14 @@ public enum CaptureOverlayResultKind
     Selection,
     /// <summary>Toolbar: close overlay and push OCR text into the main window.</summary>
     SendToMain,
+    ClipboardDone,
 }
 
 public sealed class CaptureOverlayResult
 {
     public CaptureOverlayResultKind Kind { get; init; }
     public Rectangle Selection { get; init; }
+    public string? ClipboardText { get; init; }
 }
 
 /// <summary>
@@ -74,6 +76,15 @@ public sealed class CaptureOverlayForm : Form
     private Rectangle _copyButton;
     private bool _showCompare = false;
     private bool _copyDone;
+    private Rectangle? _compareBackgroundSelection;
+    private Color _compareBackground;
+    private (Rectangle Selection, int Height)? _mirrorKey;
+    private bool _canMirror;
+    private List<(NativeTextReplace.Region Region, Rectangle Area)> _mirrorRegions = [];
+    private int? _compareLabelWidth;
+    private bool _failed;
+    private Rectangle FailureRetry => new(Math.Max(4, Width / 2 - 92), Math.Max(4, Height / 2 + 8), 84, 30);
+    private Rectangle FailureCancel => new(Math.Max(92, Width / 2 + 8), Math.Max(4, Height / 2 + 8), 84, 30);
 
     /// <summary>When true: original in selection + translation card. When false: translation fills selection.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -142,6 +153,7 @@ public sealed class CaptureOverlayForm : Form
 
     public void ShowLoading(string text = "翻译中…")
     {
+        _failed = false;
         _statusText = text;
         _showingResult = false;
         _resultImage?.Dispose();
@@ -152,6 +164,15 @@ public sealed class CaptureOverlayForm : Form
         Cursor = Cursors.Cross;
         Invalidate();
         Update();
+    }
+
+    public void ShowFailure(string message)
+    {
+        _failed = true;
+        _showingResult = false;
+        _statusText = message;
+        Result = null;
+        Invalidate();
     }
 
     public void AwaitNextSelection()
@@ -199,6 +220,7 @@ public sealed class CaptureOverlayForm : Form
         var list = pairs?.Where(p => !string.IsNullOrWhiteSpace(p.Source) || !string.IsNullOrWhiteSpace(p.Target)).ToList()
                    ?? [];
         _pairs = list;
+        _mirrorKey = null;
         _targetText = string.Join("\n", list.Select(p => p.Target).Where(s => !string.IsNullOrWhiteSpace(s)));
 
         if (jpegBytes is { Length: > 0 })
@@ -242,6 +264,22 @@ public sealed class CaptureOverlayForm : Form
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         // BackgroundImage already paints _dimmed into the dirty region — don't blit full screen again.
+
+        if (_failed)
+        {
+            var panel = new Rectangle(Math.Max(0, Width / 2 - 120), Math.Max(0, Height / 2 - 38), 240, 86);
+            g.FillRectangle(_statusBg, panel);
+            TextRenderer.DrawText(g, _statusText + "，可重试", _uiFont,
+                new Rectangle(panel.X, panel.Y + 4, panel.Width, 30), Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            foreach (var (rect, label) in new[] { (FailureRetry, "重试"), (FailureCancel, "取消") })
+            {
+                g.FillRectangle(_handleFill, rect);
+                TextRenderer.DrawText(g, label, _uiFont, rect, Color.White,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            return;
+        }
 
         if (_showingResult)
         {
@@ -324,7 +362,7 @@ public sealed class CaptureOverlayForm : Form
             && _selection.Height >= _resultImage.Height * 0.45
             && !skipImage;
 
-        if (canStretchImage)
+        if (canStretchImage && string.IsNullOrWhiteSpace(_targetText))
         {
             DrawLayoutImage(g, _selection);
             return;
@@ -346,17 +384,77 @@ public sealed class CaptureOverlayForm : Form
     /// </summary>
     private void DrawCompareCard(Graphics g, Rectangle card)
     {
-        var (_, ink, _, _) = SampleComparePalette();
+        var bg = CompareBackground();
+        var ink = NativeTextReplace.Contrasting(bg);
         var thinUi = !_selection.IsEmpty && _selection.Height <= 36;
-        var radius = thinUi ? 6 : CardRadius;
+        var radius = thinUi ? 4 : 6;
 
         DrawFrostedGlassCard(g, card, radius);
         // Clip so translation glyphs cannot spill into the selection under the tip.
         var state = g.Save();
         using (var path = RoundedRect(card, radius))
             g.SetClip(path, CombineMode.Replace);
-        DrawLaidOutTranslation(g, card, fillSelection: false, ink);
+        if (CanMirrorCompareLayout() && card.Height == _selection.Height)
+        {
+            using var font = CreateCompareDrawFont();
+            foreach (var (region, area) in _mirrorRegions)
+            {
+                var box = region.Box;
+                var lineHeight = Math.Max(box.Height, font.Height + 2);
+                var line = new Rectangle(card.X + box.X - _selection.X,
+                    card.Y + box.Y - _selection.Y + (box.Height - lineHeight) / 2,
+                    Math.Max(1, area.Width - 4), lineHeight);
+                TextRenderer.DrawText(g, region.Text, font, line, ink,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
+        }
+        else DrawLaidOutTranslation(g, card, fillSelection: false, ink);
         g.Restore(state);
+    }
+
+    private Color CompareBackground()
+    {
+        if (_compareBackgroundSelection == _selection) return _compareBackground;
+        var bg = NativeTextReplace.EstimateSelectionWallpaper(_screen, _selection);
+        var dark = NativeTextReplace.Luma(bg) < 0.55f;
+        _compareBackground = dark
+            ? Color.FromArgb((int)(bg.R * 0.7), (int)(bg.G * 0.7), (int)(bg.B * 0.7))
+            : Color.FromArgb((bg.R + 255 * 3) / 4, (bg.G + 255 * 3) / 4, (bg.B + 255 * 3) / 4);
+        _compareBackgroundSelection = _selection;
+        return _compareBackground;
+    }
+
+    private bool CanMirrorCompareLayout()
+    {
+        var key = (_selection, Height);
+        if (_mirrorKey == key) return _canMirror;
+        _canMirror = MeasureMirrorLayout();
+        _mirrorKey = key;
+        return _canMirror;
+    }
+
+    private bool MeasureMirrorLayout()
+    {
+        if (_selection.IsEmpty || _pairs.Count == 0 || _selection.Height > Height * 0.48) return false;
+        _mirrorRegions = [];
+        foreach (var pair in _pairs.Where(p => !string.IsNullOrWhiteSpace(p.Target)))
+        {
+            if (pair.Bounds is not { Height: >= 15, Width: > 0 } b || b.X < 0 || b.Y < 0
+                || b.Y + b.Height > _selection.Height || pair.Target.Contains('\n')) return false;
+        }
+        var regions = NativeTextReplace.ResolveRegions(_selection, _pairs, "");
+        if (regions.Count == 0) return false;
+        using var font = CreateCompareDrawFont();
+        foreach (var region in regions)
+        {
+            var area = NativeTextReplace.TextArea(region.Box, _selection, regions);
+            var width = area.Width - 4;
+            var size = TextRenderer.MeasureText(region.Text, font, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            if (size.Width > width || size.Height > region.Box.Height + 10) return false;
+            _mirrorRegions.Add((region, area));
+        }
+        return true;
     }
 
     /// <summary>
@@ -375,17 +473,13 @@ public sealed class CaptureOverlayForm : Form
         var state = g.Save();
         g.SetClip(path, CombineMode.Replace);
 
-        // Wallpaper from the selection ring — never the card rect (often still full of source glyphs).
-        var bg = NativeTextReplace.SampleBackground(_screen, _selection, _selection);
-        var frostA = 236;
-        using (var baseFill = new SolidBrush(Color.FromArgb(frostA, bg.R, bg.G, bg.B)))
+        var bg = CompareBackground();
+        using (var baseFill = new SolidBrush(Color.FromArgb(248, bg)))
             g.FillRectangle(baseFill, card);
-        using (var veil = new SolidBrush(Color.FromArgb(200, 252, 252, 255)))
-            g.FillRectangle(veil, card);
 
         g.Restore(state);
 
-        using var borderPen = new Pen(Color.FromArgb(180, 255, 255, 255), 1.2f);
+        using var borderPen = new Pen(Color.FromArgb(35, 255, 255, 255));
         g.DrawPath(borderPen, path);
     }
 
@@ -407,10 +501,6 @@ public sealed class CaptureOverlayForm : Form
 
         if (hasText)
         {
-            // Region chips only on the compare card, and only when the layout image looks real.
-            var regionCount = _pairs.Count(p => p.Bounds is not null && !string.IsNullOrWhiteSpace(p.Target));
-            if (!fillSelection && !thin && !skipImage && regionCount >= 2 && TryDrawRegionTexts(g, dest, ink))
-                return;
             DrawPlainTranslation(g, dest, thin, ink);
             return;
         }
@@ -480,104 +570,10 @@ public sealed class CaptureOverlayForm : Form
         }
     }
 
-    private bool TryDrawRegionTexts(Graphics g, Rectangle dest, Color? ink = null)
-    {
-        var regions = _pairs.Where(p => p.Bounds is not null && !string.IsNullOrWhiteSpace(p.Target)).ToList();
-        if (regions.Count == 0) return false;
-
-        var srcW = Math.Max(1, _selection.Width);
-        var srcH = Math.Max(1, _selection.Height);
-        var (_, chipInk, _, _) = SampleComparePalette();
-        var textColor = ink ?? chipInk;
-
-        using var format = new StringFormat
-        {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-            Trimming = StringTrimming.EllipsisWord,
-            FormatFlags = StringFormatFlags.LineLimit,
-        };
-        using var fillBrush = new SolidBrush(Color.White);
-        using var textBrush = new SolidBrush(textColor);
-
-        foreach (var pair in regions)
-        {
-            var b = pair.Bounds!;
-            var rx = dest.X + (int)Math.Round(b.X * dest.Width / srcW);
-            var ry = dest.Y + (int)Math.Round(b.Y * dest.Height / srcH);
-            var rw = Math.Max(10, (int)Math.Round(b.Width * dest.Width / srcW));
-            var rh = Math.Max(12, (int)Math.Round(b.Height * dest.Height / srcH));
-            var box = Rectangle.Intersect(dest, new Rectangle(rx, ry, rw, rh));
-            if (box.Width <= 0 || box.Height <= 0) continue;
-
-            using (var path = RoundedRect(box, Math.Min(6, Math.Min(box.Width, box.Height) / 3)))
-                g.FillPath(fillBrush, path);
-            var pad = Math.Max(3, Math.Min(8, Math.Min(box.Width, box.Height) / 5));
-            var textRect = Rectangle.Inflate(box, -pad, -pad);
-            if (textRect.Width <= 0 || textRect.Height <= 0) textRect = box;
-
-            var fontSize = Math.Clamp(textRect.Height * 0.58f, 11f, 18f);
-            using var font = new Font(_resultFont.FontFamily, fontSize, FontStyle.Regular);
-            g.DrawString(pair.Target, font, textBrush, textRect, format);
-        }
-
-        return true;
-    }
-
     private bool IsThinCompareLine()
         => !_selection.IsEmpty && _selection.Height <= 40;
 
-    /// <summary>
-    /// 按选区估字号（Pixel）：矮行跟行高走；多行块按行高估；整体再放大 10%。
-    /// </summary>
-    private float ComparePixelFontSize()
-    {
-        float px;
-        if (_selection.IsEmpty)
-            px = 15f;
-        else if (_selection.Height <= 40)
-            px = Math.Clamp(_selection.Height * 0.78f, 11f, 22f);
-        else
-        {
-            // 多行原文：用选区高度反推行高，让译文换行行数接近原文。
-            var estLines = Math.Max(2, (_selection.Height + 6) / 20);
-            var lineH = (float)_selection.Height / estLines;
-            px = Math.Clamp(lineH * 0.72f, 12f, 17f);
-        }
-
-        return px * 1.10f;
-    }
-
-    private (Color Fill, Color Ink, Color Border, Color Shadow) SampleComparePalette()
-    {
-        var sampleBox = _selection;
-        foreach (var p in _pairs)
-        {
-            if (p.Bounds is null) continue;
-            var b = p.Bounds;
-            var box = Rectangle.Intersect(
-                _selection,
-                new Rectangle(
-                    _selection.X + (int)Math.Round(b.X),
-                    _selection.Y + (int)Math.Round(b.Y),
-                    Math.Max(8, (int)Math.Round(b.Width)),
-                    Math.Max(10, (int)Math.Round(b.Height))));
-            if (box.Width > 0 && box.Height > 0)
-            {
-                sampleBox = box;
-                break;
-            }
-        }
-
-        var bg = NativeTextReplace.SampleBackground(_screen, _selection, sampleBox);
-        var ink = NativeTextReplace.SampleInkOrContrast(_screen, sampleBox, bg);
-        // 墨色跟原文；底板改由 DrawFrostedGlassCard 画毛玻璃。
-        return (
-            Color.FromArgb(168, 252, 252, 255),
-            ink,
-            Color.FromArgb(160, 255, 255, 255),
-            Color.FromArgb(40, 0, 0, 0));
-    }
+    private float ComparePixelFontSize() => NativeTextReplace.ResultFontPixels(_pairs);
 
     private int MeasureTranslationHeight()
     {
@@ -585,6 +581,7 @@ public sealed class CaptureOverlayForm : Form
         // Cap by screen, never by thin selection height (字幕行框会把长译文裁成省略号).
         if (!string.IsNullOrWhiteSpace(_targetText))
         {
+            if (CanMirrorCompareLayout()) return _selection.Height;
             var thinUi = IsThinCompareLine();
             var padX = thinUi ? 6 : 10;
             var padY = thinUi ? 2 : 8;
@@ -608,7 +605,7 @@ public sealed class CaptureOverlayForm : Form
                     return Math.Clamp(_selection.Height, 18, 40);
             }
 
-            var minH = thinUi ? Math.Max(22, _selection.Height) : 52;
+            var minH = thinUi ? Math.Max(_targetText.Trim().Length > 24 ? 40 : 22, _selection.Height) : 52;
             var textH = Math.Max(minH, size.Height + padY * 2 + 4);
             var cap = Math.Min(Math.Max(120, (int)(Height * 0.48)), Height - 8);
             return Math.Min(textH, cap);
@@ -650,7 +647,8 @@ public sealed class CaptureOverlayForm : Form
             new Size(int.MaxValue, int.MaxValue),
             TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         var need = oneLine.Width + 18;
-        return Math.Clamp(Math.Max(baseW, need), baseW, Math.Min(maxW, 420));
+        baseW = Math.Min(baseW, maxW);
+        return Math.Clamp(Math.Max(baseW, need), baseW, Math.Max(baseW, Math.Min(maxW, 420)));
     }
 
     private Font CreateCompareMeasureFont()
@@ -660,14 +658,14 @@ public sealed class CaptureOverlayForm : Form
         => new(
             _resultFont.FontFamily,
             ComparePixelFontSize(),
-            FontStyle.Regular,
+            NativeTextReplace.Luma(CompareBackground()) < 0.55f ? FontStyle.Bold : FontStyle.Regular,
             GraphicsUnit.Pixel);
 
     private void DrawCompareToggle(Graphics g)
     {
         if (_compareToggle.IsEmpty) return;
 
-        var labelW = MeasureLabelWidth(CompareLabel);
+        var labelW = _compareLabelWidth ??= MeasureLabelWidth(CompareLabel);
         var labelRect = new Rectangle(_compareToggle.X, _compareToggle.Y, labelW, ToggleH);
         var track = new Rectangle(
             _compareToggle.X + labelW + ToggleGap,
@@ -769,7 +767,7 @@ public sealed class CaptureOverlayForm : Form
     }
 
     private int MeasureCompareToggleWidth()
-        => MeasureLabelWidth(CompareLabel) + ToggleGap + ToggleW + 8; // +8 for label chip inflate
+        => (_compareLabelWidth ??= MeasureLabelWidth(CompareLabel)) + ToggleGap + ToggleW + 8;
 
     private void LayoutToolbar(out Rectangle compareToggle, out Rectangle copyButton)
     {
@@ -844,6 +842,12 @@ public sealed class CaptureOverlayForm : Form
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
+        if (_failed && e.Button == MouseButtons.Left)
+        {
+            if (FailureRetry.Contains(e.Location)) RetryFailure();
+            else if (FailureCancel.Contains(e.Location)) Finish(CaptureOverlayResultKind.Cancelled);
+            return;
+        }
         if (e.Button == MouseButtons.Right)
         {
             Finish(CaptureOverlayResultKind.Cancelled);
@@ -1060,11 +1064,48 @@ public sealed class CaptureOverlayForm : Form
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (_failed && e.KeyCode == Keys.Enter)
+        {
+            RetryFailure();
+            e.Handled = true;
+            return;
+        }
+        if (_showingResult && e.KeyCode == Keys.C && e.Control)
+        {
+            var text = e.Shift ? _targetText : string.Join("\n", _pairs.Select(p => p.Source)
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                try
+                {
+                    Clipboard.SetText(text);
+                    Result = new CaptureOverlayResult { Kind = CaptureOverlayResultKind.ClipboardDone, ClipboardText = text };
+                    Close();
+                }
+                catch { /* Keep the result open so the user can retry. */ }
+            }
+            e.SuppressKeyPress = true;
+            return;
+        }
+        if (_showingResult && e.KeyCode == Keys.C && !e.Control && !e.Alt && !e.Shift)
+        {
+            ShowCompareOverlay = !_showCompare;
+            CompareOverlayChanged?.Invoke(_showCompare);
+            e.SuppressKeyPress = true;
+            return;
+        }
         if (e.KeyCode == Keys.Escape)
         {
             Finish(CaptureOverlayResultKind.Cancelled);
             e.Handled = true;
         }
+    }
+
+    private void RetryFailure()
+    {
+        _failed = false;
+        Result = new CaptureOverlayResult { Kind = CaptureOverlayResultKind.Selection, Selection = _selection };
+        Invalidate();
     }
 
     public void Finish(CaptureOverlayResultKind kind)

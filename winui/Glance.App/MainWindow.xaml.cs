@@ -7,7 +7,7 @@ namespace Glance.App;
 public sealed partial class MainWindow : Window
 {
     private bool _allowClose;
-    private const double FallbackWidthDip = 560;
+    private const double FallbackWidthDip = 680;
 
     public MainWindow()
     {
@@ -33,7 +33,9 @@ public sealed partial class MainWindow : Window
         {
             if (_allowClose) return;
             e.Cancel = true;
-            AppServices.Current.HideMainWindow();
+            // If the tray is unavailable, closing should exit instead of stranding the app.
+            if (!AppServices.Current.TryHideToTray())
+                DispatcherQueue.TryEnqueue(AppServices.Current.Quit);
         };
     }
 
@@ -103,23 +105,12 @@ public sealed partial class MainWindow : Window
             pageH = Math.Max(0, root.DesiredSize.Height - titleH);
         }
 
-        // Prefer laid-out page height once arrange has happened.
-        if (RootFrame.Content is MainPage mainPage)
-        {
-            try { root.UpdateLayout(); } catch { /* ignore */ }
-            var laidOut = mainPage.LaidOutContentHeight;
-            if (laidOut > 40)
-                pageH = Math.Min(pageH, laidOut);
-        }
-
         var heightDip = titleH + pageH;
         if (heightDip <= 0) return;
 
         var w = Math.Max(480, widthPx);
         var desiredClientPx = Math.Max(140, (int)Math.Ceiling(heightDip * scale));
-        // WinUI bug: with ExtendsContentIntoTitleBar, ResizeClient adds TitleBar.Height again.
-        // Request (desired - titleBarPx) so the resulting ClientSize matches desiredClientPx.
-        // https://github.com/microsoft/microsoft-ui-xaml/issues/9529
+        // WinUI adds the extended title bar height again when resizing the client.
         var titleBarPx = AppWindow.TitleBar.Height;
         if (titleBarPx < 1)
             titleBarPx = (int)Math.Ceiling(titleH * scale);

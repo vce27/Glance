@@ -5,6 +5,22 @@ namespace Glance.Tests;
 
 public class CoreSafetyTests
 {
+    [Fact]
+    public void Corrupt_wordbook_is_preserved_on_write()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "glance-wb-corrupt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "wordbook.json");
+            File.WriteAllText(file, "{ incomplete");
+            var store = new WordbookStore(dir);
+            Assert.Throws<IOException>(() => store.Upsert("word", "译文"));
+            Assert.Equal("{ incomplete", File.ReadAllText(file));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     [Theory]
     [InlineData("Ctrl+Shift+X", true)]
     [InlineData("F4", true)]

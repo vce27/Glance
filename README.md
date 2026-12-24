@@ -66,3 +66,12 @@ Update feed defaults to `https://github.com/vce27/Glance` Releases. Override loc
 ## Hotkeys
 
 Configured in settings, e.g. `F4`, `Alt+M`, `Ctrl+Shift+X`.
+
+While a screenshot translation is displayed, press `C` to toggle comparison,
+`Ctrl+C` to copy the source, or `Ctrl+Shift+C` to copy the translation.
+On a recognition failure, press `Enter` to retry or `Esc` to close.
+
+The main window's history button opens searchable local translation history.
+Recording is off by default and can be enabled or cleared there. Up to 200
+entries are retained. Translation caching is in memory and expires after
+15 minutes; the main window's retranslate button bypasses the text cache.

@@ -11,7 +11,12 @@ internal sealed class TrayIconHost : IDisposable
     private readonly Action _quit;
     private readonly Action _capture;
     private readonly IntPtr _icon;
+    private readonly uint _taskbarCreated;
     private bool _added;
+    private bool _disposed;
+    private const nuint RetryTimer = 1;
+    private const uint WmTimer = 0x0113;
+    public bool IsAvailable => _added;
     private const uint WmTray = 0x8001;
     private const uint WmCommand = 0x0111;
     private const uint WmLButtonUp = 0x0202;
@@ -31,9 +36,18 @@ internal sealed class TrayIconHost : IDisposable
         _quit = quit;
         _capture = capture;
         _proc = WndProcImpl;
-        _hwnd = HiddenMessageHwnd.Create("GlanceTrayHidden", _proc);
+        // A message-only HWND cannot receive the Explorer TaskbarCreated broadcast.
+        _hwnd = HiddenMessageHwnd.Create("GlanceTrayHidden", _proc, messageOnly: false);
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
         _icon = AppIconLoader.LoadTrayIconHandle();
+        TryEnsureAdded();
+    }
+
+    public bool TryEnsureAdded()
+    {
+        if (_disposed) return false;
+        if (_added) return true;
         var data = new NOTIFYICONDATA
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
@@ -45,11 +59,23 @@ internal sealed class TrayIconHost : IDisposable
             szTip = "Glance",
         };
         _added = Shell_NotifyIcon(NimAdd, ref data);
+        if (_added)
+            KillTimer(_hwnd, RetryTimer);
+        else
+            SetTimer(_hwnd, RetryTimer, 5000, IntPtr.Zero);
+        return _added;
     }
 
     private IntPtr WndProcImpl(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        if (msg == WmTray)
+        if (_taskbarCreated != 0 && msg == _taskbarCreated)
+        {
+            _added = false;
+            if (!TryEnsureAdded()) _show();
+        }
+        else if (msg == WmTimer && (nuint)wParam == RetryTimer)
+            TryEnsureAdded();
+        else if (msg == WmTray)
         {
             var mouse = (uint)lParam.ToInt64() & 0xFFFF;
             if (mouse == WmLButtonUp)
@@ -82,6 +108,9 @@ internal sealed class TrayIconHost : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        KillTimer(_hwnd, RetryTimer);
         if (_added)
         {
             var data = new NOTIFYICONDATA
@@ -95,6 +124,7 @@ internal sealed class TrayIconHost : IDisposable
         }
         if (_icon != IntPtr.Zero)
             AppIconLoader.DestroyIcon(_icon);
+        DestroyWindow(_hwnd);
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -108,10 +138,29 @@ internal sealed class TrayIconHost : IDisposable
         public IntPtr hIcon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
         public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    private static extern nuint SetTimer(IntPtr hwnd, nuint id, uint interval, IntPtr callback);
+    [DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr hwnd, nuint id);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);

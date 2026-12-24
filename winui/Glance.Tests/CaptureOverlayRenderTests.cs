@@ -13,6 +13,42 @@ namespace Glance.Tests;
 public class CaptureOverlayRenderTests
 {
     [Fact]
+    public void Compare_dark_selection_keeps_dark_card_and_line_spacing()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 400);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(12, 15, 20));
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 400), Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            overlay.SetSelectionForTests(new Rectangle(40, 200, 540, 100));
+            overlay.ShowTranslatedResult(null,
+            [
+                new() { Target = "第一行译文", Bounds = new() { X = 8, Y = 10, Width = 200, Height = 22 } },
+                new() { Target = "第二行译文", Bounds = new() { X = 8, Y = 65, Width = 300, Height = 22 } },
+            ]);
+            Assert.Equal(100, overlay.TranslationCardHeightForTests);
+            var card = overlay.TranslationCardForTests;
+            using var painted = overlay.RenderToBitmapForTests();
+            Assert.True(NativeTextReplace.Luma(painted.GetPixel(card.Right - 20, card.Y + 40)) < 0.2f);
+            int Bright(int top, int bottom)
+            {
+                var count = 0;
+                for (var y = card.Y + top; y < card.Y + bottom; y++)
+                for (var x = card.X + 8; x < card.X + 180; x++)
+                    if (NativeTextReplace.Luma(painted.GetPixel(x, y)) > 0.7f) count++;
+                return count;
+            }
+            Assert.True(Bright(10, 32) > 20);
+            Assert.True(Bright(65, 87) > 20);
+            Assert.Equal(0, Bright(36, 60));
+        });
+    }
+
+    [Fact]
     public void Integration_compare_off_with_text_skips_empty_inpaint_white_bars()
     {
         RunSta(() =>
@@ -142,9 +178,8 @@ public class CaptureOverlayRenderTests
         var body = TestSource.MethodBody(
             TestSource.Fixture("CaptureOverlayForm.cs"),
             "void DrawLaidOutTranslation(Graphics g, Rectangle dest, bool fillSelection, Color? ink = null)");
-        Assert.Contains("fillSelection", body, StringComparison.Ordinal);
         Assert.Contains("DrawPlainTranslation", body, StringComparison.Ordinal);
-        Assert.Contains("!fillSelection", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryDrawRegionTexts", body, StringComparison.Ordinal);
         Assert.Contains("LayoutImageHeuristics.ShouldSkip", body, StringComparison.Ordinal);
     }
 
@@ -217,7 +252,7 @@ public class CaptureOverlayRenderTests
         var body = TestSource.MethodBody(
             TestSource.Fixture("CaptureOverlayForm.cs"),
             "void DrawFrostedGlassCard");
-        Assert.Contains("SampleBackground", body, StringComparison.Ordinal);
+        Assert.Contains("CompareBackground", body, StringComparison.Ordinal);
         Assert.DoesNotContain("src.Width / 10", body, StringComparison.Ordinal);
         Assert.DoesNotContain("HighQualityBicubic", body, StringComparison.Ordinal);
     }

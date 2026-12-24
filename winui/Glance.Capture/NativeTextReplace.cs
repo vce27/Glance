@@ -56,6 +56,7 @@ internal static class NativeTextReplace
     {
         var regions = ResolveRegions(selection, pairs, fallbackText);
         if (regions.Count == 0) return false;
+        var fontPixels = ResultFontPixels(pairs);
 
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -64,13 +65,15 @@ internal static class NativeTextReplace
             ? string.Join("", regions.Select(r => r.Text))
             : fallbackText.Trim();
 
-        // 长文/多框：整块换行绘制。按 OCR 小框塞字号会细到看不见。
-        if (ShouldPaintAsSingleBlock(regions, joined))
+        // Preserve real OCR positions. Only use the whole selection for missing or tiny bounds.
+        var usableBounds = pairs.Any(p => p.Bounds is { Height: >= 15, Width: > 0 });
+        if (!usableBounds && ShouldPaintAsSingleBlock(regions, joined))
         {
-            PaintSingleBlock(g, screen, selection, joined, fontFamily);
+            PaintSingleBlock(g, screen, selection, joined, fontFamily, fontPixels);
             return true;
         }
 
+        var inks = new List<(Region Region, Color Ink)>();
         foreach (var region in regions)
         {
             var box = region.Box;
@@ -83,13 +86,20 @@ internal static class NativeTextReplace
             var pad = Math.Clamp(Math.Max(box.Height / 6, 2), 2, 8);
             var erase = Rectangle.Inflate(box, pad, Math.Max(2, pad / 2));
             erase = Rectangle.Intersect(selection, erase);
+            var area = TextArea(box, selection, regions);
+            erase = Rectangle.FromLTRB(erase.Left, erase.Top, Math.Min(erase.Right, area.Right),
+                Math.Min(erase.Bottom, area.Bottom));
             if (erase.Width <= 0 || erase.Height <= 0) erase = box;
 
             using (var brush = new SolidBrush(bg))
                 g.FillRectangle(brush, erase);
 
-            DrawFitted(g, region.Text, box, fg, fontFamily);
+            inks.Add((region, fg));
         }
+
+        // Erase all source boxes before drawing any translation, so adjacent boxes cannot erase new text.
+        foreach (var (region, ink) in inks)
+            DrawFitted(g, region.Text, region.Box, selection, regions, ink, fontFamily, fontPixels);
 
         return true;
     }
@@ -115,7 +125,8 @@ internal static class NativeTextReplace
         Bitmap screen,
         Rectangle selection,
         string text,
-        FontFamily fontFamily)
+        FontFamily fontFamily,
+        float fontPixels)
     {
         var probe = Rectangle.Inflate(selection, -Math.Max(8, selection.Width / 8), -Math.Max(4, selection.Height / 6));
         if (probe.Width < 8 || probe.Height < 8) probe = selection;
@@ -133,7 +144,7 @@ internal static class NativeTextReplace
         var textRect = Rectangle.Inflate(selection, -pad, -pad);
         if (textRect.Width < 8 || textRect.Height < 8) textRect = selection;
 
-        var px = FitWrappedFontSize(g, text, fontFamily, textRect);
+        var px = Math.Min(fontPixels, FitWrappedFontSize(g, text, fontFamily, textRect));
         using var font = new Font(fontFamily, px, FontStyle.Regular, GraphicsUnit.Pixel);
         TextRenderer.DrawText(
             g,
@@ -142,6 +153,14 @@ internal static class NativeTextReplace
             textRect,
             fg,
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+    }
+
+    // Use one size for all OCR regions in a selection.
+    public static float ResultFontPixels(IReadOnlyList<Glance.Core.TranslationPair> pairs)
+    {
+        var heights = pairs.Where(p => p.Bounds is { Height: >= 15 })
+            .Select(p => p.Bounds!.Height).OrderBy(h => h).ToArray();
+        return heights.Length == 0 ? 16f : (float)Math.Clamp(heights[heights.Length / 2] * 0.95, 12, 24);
     }
 
     public static Color EnsureContrast(Color fg, Color bg)
@@ -288,41 +307,6 @@ internal static class NativeTextReplace
     public static float Luma(Color c)
         => (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) / 255f;
 
-    public static float FitFontSize(Graphics g, string text, FontFamily family, Rectangle box)
-    {
-        if (string.IsNullOrEmpty(text) || box.Width < 4 || box.Height < 4)
-            return 12f;
-
-        var maxByHeight = Math.Max(12f, box.Height * 0.88f);
-        var hi = Math.Min(42f, maxByHeight);
-        var lo = 11f;
-        var best = lo;
-        var format = new StringFormat(StringFormat.GenericTypographic)
-        {
-            Alignment = StringAlignment.Near,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoClip,
-        };
-
-        for (var i = 0; i < 10; i++)
-        {
-            var mid = (lo + hi) / 2f;
-            using var font = new Font(family, mid, FontStyle.Regular, GraphicsUnit.Pixel);
-            var size = g.MeasureString(text, font, new SizeF(box.Width * 1.05f, box.Height * 1.2f), format);
-            if (size.Width <= box.Width * 1.02f && size.Height <= box.Height * 1.05f)
-            {
-                best = mid;
-                lo = mid;
-            }
-            else
-            {
-                hi = mid;
-            }
-        }
-
-        return Math.Clamp(best, 11f, maxByHeight);
-    }
-
     public static float FitWrappedFontSize(Graphics g, string text, FontFamily family, Rectangle box)
     {
         if (string.IsNullOrEmpty(text) || box.Width < 8 || box.Height < 8)
@@ -352,21 +336,50 @@ internal static class NativeTextReplace
         return Math.Clamp(best, 12f, 22f);
     }
 
-    private static void DrawFitted(
-        Graphics g, string text, Rectangle box, Color fg, FontFamily family)
+    internal static Rectangle TextArea(Rectangle box, Rectangle selection, IReadOnlyList<Region> regions)
     {
-        var px = FitFontSize(g, text, family, box);
-        using var font = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+        var right = selection.Right;
+        foreach (var region in regions)
+        {
+            var other = region.Box;
+            if (other.Left > box.Left && other.Top < box.Bottom && other.Bottom > box.Top)
+                right = Math.Min(right, other.Left);
+        }
+        right = Math.Max(box.Left + 1, right);
+        var bottom = regions.Where(r => r.Box.Top > box.Top && r.Box.Left < right && r.Box.Right > box.Left)
+            .Select(r => r.Box.Top).DefaultIfEmpty(selection.Bottom).Min();
+        return Rectangle.FromLTRB(box.Left, box.Top, right, Math.Max(box.Bottom, bottom));
+    }
+
+    private static void DrawFitted(
+        Graphics g, string text, Rectangle box, Rectangle selection, IReadOnlyList<Region> regions,
+        Color fg, FontFamily family, float fontPixels)
+    {
+        using var font = new Font(family, fontPixels, FontStyle.Regular, GraphicsUnit.Pixel);
+        // Keep the OCR left edge and baseline. Allow a longer translation to use the space to its right.
+        var textBox = TextArea(box, selection, regions);
+        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        var size = TextRenderer.MeasureText(g, text, font, new Size(textBox.Width, int.MaxValue),
+            flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+        if (size.Height > textBox.Height && fontPixels > 10)
+        {
+            var smaller = Math.Max(10, fontPixels * textBox.Height / size.Height);
+            using var fitted = new Font(family, smaller, FontStyle.Regular, GraphicsUnit.Pixel);
+            TextRenderer.DrawText(g, text, fitted, textBox, fg,
+                flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.EndEllipsis);
+            return;
+        }
+        var drawBox = size.Height <= box.Height
+            ? new Rectangle(box.Left, box.Top, textBox.Width, box.Height)
+            : textBox;
         TextRenderer.DrawText(
             g,
             text,
             font,
-            box,
+            drawBox,
             fg,
-            TextFormatFlags.VerticalCenter
-                | TextFormatFlags.HorizontalCenter
-                | TextFormatFlags.EndEllipsis
-                | TextFormatFlags.NoPadding
-                | TextFormatFlags.NoPrefix);
+            flags | (size.Height <= box.Height
+                ? TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+                : TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl));
     }
 }

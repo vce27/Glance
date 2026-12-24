@@ -39,7 +39,10 @@ public sealed class WordbookStore
         word = word.Trim();
         if (string.IsNullOrEmpty(word)) return false;
         lock (_gate)
-            return LoadUnlocked().Any(e => string.Equals(e.Word, word, StringComparison.OrdinalIgnoreCase));
+        {
+            try { return LoadUnlocked().Any(e => string.Equals(e.Word, word, StringComparison.OrdinalIgnoreCase)); }
+            catch (IOException) { return false; }
+        }
     }
 
     public bool RemoveByWord(string word)
@@ -110,9 +113,9 @@ public sealed class WordbookStore
             return JsonSerializer.Deserialize<List<WordbookEntry>>(File.ReadAllText(_file), ConfigStore.JsonOptions)
                    ?? [];
         }
-        catch
+        catch (Exception ex)
         {
-            return [];
+            throw new IOException("生词本读取失败，已停止写入以保留原有数据。", ex);
         }
     }
 

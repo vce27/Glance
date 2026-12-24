@@ -27,6 +27,9 @@ public sealed class CaptureService
     private readonly BingTranslateClient _bing;
     private readonly LlmTranslateClient _llm;
     private int _busy;
+    private readonly TranslationCache<TranslationResponse> _cache = new(32);
+
+    public event Action<TranslationResponse>? TranslationCompleted;
 
     public CaptureService(
         YoudaoClient youdao,
@@ -105,25 +108,49 @@ public sealed class CaptureService
                     try
                     {
                         // 先出有道结果（原图换字），需要时再后台润色——不再卡「润色译文…」。
-                        response = TranslateWhilePumping(
-                            overlay, pulse, png, settings, ct,
-                            polishTargets: mode == CaptureMode.Translate);
+                        var key = TranslationCache<TranslationResponse>.Key("image:" + mode, png, settings);
+                        if (_cache.TryGet(key, out var cached))
+                            response = cached;
+                        else
+                        {
+                            response = TranslateWhilePumping(overlay, pulse, png, settings, ct,
+                                polishTargets: mode == CaptureMode.Translate);
+                            if (response.Pairs.Count > 0) _cache.Put(key, response);
+                        }
                     }
                     catch (OperationCanceledException)
                     {
+                        if (overlay.Result?.Kind == CaptureOverlayResultKind.ClipboardDone)
+                        {
+                            tcs.TrySetResult(new CaptureSessionResult
+                            {
+                                CopiedText = overlay.Result.ClipboardText, ClipboardOnly = true,
+                            });
+                            return;
+                        }
                         tcs.TrySetResult(new CaptureSessionResult { Cancelled = true });
                         return;
                     }
                     catch (Exception ex)
                     {
-                        overlay.ShowLoading("失败: " + ex.Message);
-                        Application.DoEvents();
-                        Thread.Sleep(1200);
-                        overlay.AwaitNextSelection();
+                        overlay.ShowFailure(ex switch
+                        {
+                            TimeoutException => "请求超时",
+                            HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } => "服务请求过于频繁",
+                            HttpRequestException => "无法连接翻译服务",
+                            _ => "识别请求失败",
+                        });
                         continue;
                     }
 
+                    if (response.Pairs.Count == 0)
+                    {
+                        overlay.ShowFailure("未识别到文字");
+                        continue;
+                    }
                     lastTranslation = response;
+                    if (mode == CaptureMode.Translate)
+                        try { TranslationCompleted?.Invoke(response); } catch { /* history must not interrupt capture */ }
 
                     if (mode == CaptureMode.CopyText)
                     {
@@ -132,7 +159,8 @@ public sealed class CaptureService
                             .Where(s => !string.IsNullOrWhiteSpace(s)));
                         if (!string.IsNullOrWhiteSpace(text))
                         {
-                            try { Clipboard.SetText(text); } catch { /* ignore */ }
+                            try { Clipboard.SetText(text); }
+                            catch (Exception ex) { throw new IOException("写入剪贴板失败，请重试。", ex); }
                         }
                         overlay.Finish(CaptureOverlayResultKind.Cancelled);
                         tcs.TrySetResult(new CaptureSessionResult
@@ -152,6 +180,16 @@ public sealed class CaptureService
                     WaitOverlay(overlay, pulse,
                         () => overlay.IsDisposed || !overlay.IsShowingResult || overlay.Result is not null,
                         ct);
+
+                    if (overlay.Result?.Kind == CaptureOverlayResultKind.ClipboardDone)
+                    {
+                        tcs.TrySetResult(new CaptureSessionResult
+                        {
+                            CopiedText = overlay.Result.ClipboardText,
+                            ClipboardOnly = true,
+                        });
+                        return;
+                    }
 
                     // Toolbar copy: Kind=SendToMain (legacy name). Prefer explicit kind only —
                     // do not infer from OcrTextForMain leftovers after Esc/dispose.
@@ -234,18 +272,22 @@ public sealed class CaptureService
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // 有道英汉互译：自动+中/英时交给服务端 to=auto，避免中文界面翻成中文。
         var (from, to) = LangResolve.ResolveForImage(settings.FromLang, settings.ToLang);
-        var task = _youdao.TranslateImageAsync(
-            png,
-            "capture.png",
-            "image/png",
-            from,
-            to,
-            settings,
-            ct: linked.Token);
-
-        PumpUntilDone(overlay, pulse, task, linked, ct);
-
-        var ocr = task.GetAwaiter().GetResult();
+        TranslationResponse ocr;
+        using (var request = CancellationTokenSource.CreateLinkedTokenSource(linked.Token))
+        {
+            request.CancelAfter(TimeSpan.FromSeconds(15));
+            var task = _youdao.TranslateImageAsync(png, "capture.png", "image/png", from, to, settings, ct: request.Token);
+            try
+            {
+                PumpUntilDone(overlay, pulse, task, request, ct);
+                ocr = task.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) when (request.IsCancellationRequested && !linked.IsCancellationRequested
+                && !overlay.IsDisposed && overlay.Result?.Kind != CaptureOverlayResultKind.Cancelled)
+            {
+                throw new TimeoutException("识别请求超时");
+            }
+        }
         // 有道/机翻常丢行首 •；按原文回填后再上屏。
         ocr = WithPreservedListMarkers(ocr);
         if (!polishTargets)
@@ -290,13 +332,20 @@ public sealed class CaptureService
     {
         if (CaptureTranslationPolish.PreferPerRegion(ocr.Pairs))
         {
+            using var concurrency = new SemaphoreSlim(4);
+            async Task<string?> TranslateRegion(string src)
+            {
+                await concurrency.WaitAsync(linked.Token).ConfigureAwait(false);
+                try { return await TranslateTextTask(src, settings, linked.Token).ConfigureAwait(false); }
+                finally { concurrency.Release(); }
+            }
             var tasks = new Task<string?>[ocr.Pairs.Count];
             for (var i = 0; i < ocr.Pairs.Count; i++)
             {
                 var src = ocr.Pairs[i].Source;
                 tasks[i] = string.IsNullOrWhiteSpace(src)
                     ? Task.FromResult<string?>(null)
-                    : TranslateTextTask(src, settings, linked.Token);
+                    : TranslateRegion(src);
             }
 
             var all = Task.WhenAll(tasks);

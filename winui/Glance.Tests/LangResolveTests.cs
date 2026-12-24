@@ -101,7 +101,7 @@ public class LangResolveTests
     {
         var body = TestSource.MethodBody(
             TestSource.Fixture("AppServices.cs"),
-            "public Task<TextTranslationResult> TranslateTextAsync");
+            "public async Task<TextTranslationResult> TranslateTextAsync");
         Assert.Contains("LangResolve.Resolve", body, StringComparison.Ordinal);
     }
 }

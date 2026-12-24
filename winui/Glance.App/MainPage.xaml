@@ -11,8 +11,8 @@
 
     <Grid
         x:Name="LayoutRoot"
-        Padding="14,6,14,2"
-        RowSpacing="6"
+        Padding="16,10,16,12"
+        RowSpacing="0"
         VerticalAlignment="Top">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -35,7 +35,7 @@
             <ComboBox
                 x:Name="FromLangBox"
                 Grid.Column="0"
-                Width="112"
+                Width="124"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
             <Button
@@ -58,14 +58,14 @@
             <ComboBox
                 x:Name="ToLangBox"
                 Grid.Column="2"
-                Width="100"
+                Width="120"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
 
             <StackPanel
                 Grid.Column="4"
                 Orientation="Horizontal"
-                Spacing="2"
+                Spacing="4"
                 VerticalAlignment="Center">
                 <ToggleButton
                     x:Name="WordCaptureButton"
@@ -87,6 +87,13 @@
                     Style="{StaticResource GlanceCaptureButtonStyle}"
                     ToolTipService.ToolTip="截屏翻译">
                     <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE7A8;" Foreground="White" />
+                </Button>
+                <Button
+                    x:Name="HistoryButton"
+                    Click="OnHistoryClick"
+                    Style="{StaticResource GlanceToolbarButtonStyle}"
+                    ToolTipService.ToolTip="翻译历史">
+                    <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE81C;" />
                 </Button>
                 <Button
                     x:Name="WordbookButton"
@@ -111,7 +118,7 @@
         </Grid>
 
         <!-- Source / target panes: one card each, text fills, actions as footer -->
-        <Grid Grid.Row="1" ColumnSpacing="10" VerticalAlignment="Top">
+        <Grid Grid.Row="1" Margin="0,10,0,0" ColumnSpacing="10" VerticalAlignment="Top">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -127,7 +134,7 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 VerticalAlignment="Top">
-                <Grid Padding="10,8,8,4" RowSpacing="2">
+                <Grid Padding="12,10,10,6" RowSpacing="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -135,7 +142,7 @@
                     </Grid.RowDefinitions>
                     <TextBox
                         x:Name="InputBox"
-                        MinHeight="56"
+                        MinHeight="80"
                         MaxHeight="160"
                         PlaceholderText="输入或粘贴要翻译的文本…"
                         Style="{StaticResource GlancePaneTextBoxStyle}"
@@ -207,7 +214,7 @@
                 BorderThickness="1"
                 CornerRadius="8"
                 VerticalAlignment="Top">
-                <Grid Padding="10,8,8,4" RowSpacing="2">
+                <Grid Padding="12,10,10,6" RowSpacing="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -216,7 +223,7 @@
                     <TextBox
                         x:Name="OutputBox"
                         MaxHeight="160"
-                        MinHeight="56"
+                        MinHeight="80"
                         IsReadOnly="True"
                         PlaceholderText=""
                         Style="{StaticResource GlancePaneTextBoxStyle}">
@@ -273,6 +280,7 @@
         <Border
             x:Name="DictPanel"
             Grid.Row="2"
+            Margin="0,10,0,0"
             Padding="10,10,10,8"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -296,6 +304,7 @@
         <TextBlock
             x:Name="StatusText"
             Grid.Row="3"
+            Margin="0,10,0,0"
             FontSize="11"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="NoWrap"

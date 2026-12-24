@@ -24,11 +24,13 @@ public sealed class AppServices
 
     public ConfigStore Store { get; } = new();
     public WordbookStore Wordbook { get; }
+    public TranslationHistoryStore History { get; }
     public YoudaoClient Youdao { get; } = new();
     public YoudaoDictClient Dict { get; } = new();
     public CaptureService Capture { get; }
     private readonly BingTranslateClient _bingTranslate = new();
     private readonly LlmTranslateClient _llmTranslate = new();
+    private readonly TranslationCache<TextTranslationResult> _textCache = new();
     public AppUpdateService Updates { get; }
 
     public MainWindow? MainWindow { get; set; }
@@ -40,6 +42,7 @@ public sealed class AppServices
         => MainWindow?.DispatcherQueue.TryEnqueue(() => StatusChanged?.Invoke(message));
 
     private WordbookWindow? _wordbookWindow;
+    private HistoryWindow? _historyWindow;
     private WordCaptureWindow? _wordCaptureWindow;
     private WordCaptureIconHost? _wordCaptureIcon;
     private readonly WordCaptureService _wordCapture = new();
@@ -53,6 +56,7 @@ public sealed class AppServices
     private string? _prefetchWord;
     private Task<DictLookup?>? _prefetchTask;
     private CancellationTokenSource? _prefetchCts;
+    private int _wordLookupVersion;
 
     public event Action<bool>? WordCaptureChanged;
     /// <summary>Fired after生词本 add/remove so MainPage / 划词 star stay in sync.</summary>
@@ -76,7 +80,11 @@ public sealed class AppServices
     public AppServices()
     {
         Wordbook = new WordbookStore(Store.BaseDir);
+        History = new TranslationHistoryStore(Store.BaseDir);
         Capture = new CaptureService(Youdao, Store, _bingTranslate, _llmTranslate);
+        Capture.TranslationCompleted += response => RecordHistory(
+            string.Join("\n", response.Pairs.Select(p => p.Source)),
+            string.Join("\n", response.Pairs.Select(p => p.Target)));
         var localUpdate = Environment.GetEnvironmentVariable("GLANCE_UPDATE_SOURCE");
         Updates = new AppUpdateService(localUpdate);
         Current = this;
@@ -152,10 +160,17 @@ public sealed class AppServices
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
         _wordCapture.PointerDown += OnWordCapturePointerDown;
 
-        _tray = new TrayIconHost(
-            show: ShowMainWindow,
-            quit: Quit,
-            capture: () => _ = BeginCaptureAsync(CaptureMode.Translate));
+        try
+        {
+            _tray = new TrayIconHost(
+                show: ShowMainWindow,
+                quit: Quit,
+                capture: () => _ = BeginCaptureAsync(CaptureMode.Translate));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("Tray initialization failed: " + ex);
+        }
 
         window.Closed += (_, _) =>
         {
@@ -168,7 +183,7 @@ public sealed class AppServices
             _tray?.Dispose();
         };
 
-        if (startMinimized)
+        if (startMinimized && EnsureTrayAvailable())
         {
             HideMainWindow();
         }
@@ -239,6 +254,15 @@ public sealed class AppServices
         MainWindowShown = false;
     }
 
+    private bool EnsureTrayAvailable() => _tray?.TryEnsureAdded() == true;
+
+    public bool TryHideToTray()
+    {
+        if (!EnsureTrayAvailable()) return false;
+        HideMainWindow();
+        return true;
+    }
+
     public void ToggleMainWindow()
     {
         if (MainWindowShown) HideMainWindow();
@@ -278,6 +302,7 @@ public sealed class AppServices
 
     public void DismissWordCapture()
     {
+        Interlocked.Increment(ref _wordLookupVersion);
         MainWindow?.DispatcherQueue.TryEnqueue(() =>
         {
             _wordCaptureIcon?.HideQuiet();
@@ -346,6 +371,7 @@ public sealed class AppServices
 
     private async void OpenWordCaptureLookup(string text, int screenX, int screenY)
     {
+        var version = Interlocked.Increment(ref _wordLookupVersion);
         _wordCaptureIcon?.HideQuiet();
         DictLookup? hit = null;
         var word = text.Trim();
@@ -358,6 +384,7 @@ public sealed class AppServices
 
         void Show()
         {
+            if (version != Volatile.Read(ref _wordLookupVersion)) return;
             if (_wordCaptureWindow is null)
             {
                 _wordCaptureWindow = new WordCaptureWindow();
@@ -373,6 +400,7 @@ public sealed class AppServices
 
     private void OnWordCapturePointerDown(int screenX, int screenY)
     {
+        Interlocked.Increment(ref _wordLookupVersion);
         // Terminal OCR popups often never get focus, so Deactivated never fires.
         MainWindow?.DispatcherQueue.TryEnqueue(() =>
         {
@@ -383,14 +411,28 @@ public sealed class AppServices
 
     public void SuspendHotkeys() => _hotkeys.UnregisterAll();
 
-    public Task<TextTranslationResult> TranslateTextAsync(
-        string text, string from, string to, TranslatorSettings settings, CancellationToken ct = default)
+    public async Task<TextTranslationResult> TranslateTextAsync(
+        string text, string from, string to, TranslatorSettings settings, CancellationToken ct = default, bool bypassCache = false)
     {
         // 有道英汉互译：自动检测时中文↔英文互为对方，免手动切换。
         (from, to) = LangResolve.Resolve(from, to, text);
-        return settings.TextTranslateEngine == TextTranslateEngine.Llm
+        var key = TranslationCache<TextTranslationResult>.Key($"text:{from}:{to}", System.Text.Encoding.UTF8.GetBytes(text), settings);
+        ct.ThrowIfCancellationRequested();
+        if (!bypassCache && _textCache.TryGet(key, out var cached)) return cached;
+        var result = await (settings.TextTranslateEngine == TextTranslateEngine.Llm
             ? _llmTranslate.TranslateAsync(text, from, to, settings, ct)
-            : _bingTranslate.TranslateAsync(text, from, to, settings, ct);
+            : _bingTranslate.TranslateAsync(text, from, to, settings, ct)).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(result.TranslatedText)) _textCache.Put(key, result);
+        return result;
+    }
+
+    public void RecordHistory(string source, string target)
+    {
+        try
+        {
+            if (Store.LoadSettings().SaveTranslationHistory) History.Add(source, target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine(ex); }
     }
 
     /// <returns>false if any chord failed to register; <paramref name="failed"/> lists labels.</returns>
@@ -492,7 +534,7 @@ public sealed class AppServices
         }
         finally
         {
-            if (showMainAfter)
+            if (showMainAfter || (wasShown && !EnsureTrayAvailable()))
                 ShowMainWindow();
             // Restore pin even when the window stayed hidden (hotkey-only capture).
             if (pinned)
@@ -534,9 +576,22 @@ public sealed class AppServices
 
     public void RefreshWordbookWindow() => _wordbookWindow?.Refresh();
 
+    public void ShowHistoryWindow()
+    {
+        if (_historyWindow is null)
+        {
+            _historyWindow = new HistoryWindow();
+            _historyWindow.Closed += (_, _) => _historyWindow = null;
+            ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
+        }
+        _historyWindow.Refresh();
+        ToolWindow.Activate(_historyWindow);
+    }
+
     public void ApplyToolWindowThemes(string? theme)
     {
         ToolWindow.ApplyTheme(_wordbookWindow, theme);
+        ToolWindow.ApplyTheme(_historyWindow, theme);
         ToolWindow.ApplyTheme(_wordCaptureWindow, theme);
     }
 

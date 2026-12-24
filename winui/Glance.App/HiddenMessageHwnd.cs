@@ -8,7 +8,7 @@ internal static class HiddenMessageHwnd
     public const int HwndMessage = -3;
     private const int ErrorClassAlreadyExists = 1410;
 
-    public static IntPtr Create(string className, WndProc proc)
+    public static IntPtr Create(string className, WndProc proc, bool messageOnly = true)
     {
         var wc = new WndClass
         {
@@ -27,7 +27,7 @@ internal static class HiddenMessageHwnd
         var hwnd = CreateWindowEx(
             0, className, "", 0,
             0, 0, 0, 0,
-            new IntPtr(HwndMessage), IntPtr.Zero, wc.HInstance, IntPtr.Zero);
+            messageOnly ? new IntPtr(HwndMessage) : IntPtr.Zero, IntPtr.Zero, wc.HInstance, IntPtr.Zero);
         if (hwnd == IntPtr.Zero)
             throw new InvalidOperationException("CreateWindowEx failed: " + Marshal.GetLastWin32Error());
         return hwnd;

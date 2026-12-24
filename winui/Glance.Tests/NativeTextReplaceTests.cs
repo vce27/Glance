@@ -9,6 +9,68 @@ namespace Glance.Tests;
 public class NativeTextReplaceTests
 {
     [Fact]
+    public void TextArea_stops_at_neighbor_column_and_next_line_in_same_column()
+    {
+        var selection = new Rectangle(0, 0, 400, 160);
+        NativeTextReplace.Region[] regions =
+        [
+            new(new Rectangle(10, 10, 100, 20), "左"),
+            new(new Rectangle(210, 10, 100, 20), "右"),
+            new(new Rectangle(10, 50, 100, 20), "下一行"),
+            new(new Rectangle(210, 35, 100, 20), "右下一行"),
+        ];
+        Assert.Equal(Rectangle.FromLTRB(10, 10, 210, 50),
+            NativeTextReplace.TextArea(regions[0].Box, selection, regions));
+        Assert.Equal(Rectangle.FromLTRB(210, 10, 400, 35),
+            NativeTextReplace.TextArea(regions[1].Box, selection, regions));
+    }
+
+    [Fact]
+    public void Multiple_ocr_lines_keep_their_vertical_positions()
+    {
+        TestSource.RunSta(() =>
+        {
+            using var screen = new Bitmap(500, 140);
+            using (var bg = Graphics.FromImage(screen)) bg.Clear(Color.Black);
+            using var result = (Bitmap)screen.Clone();
+            using var g = Graphics.FromImage(result);
+            using var family = new FontFamily("Microsoft YaHei UI");
+            var selection = new Rectangle(10, 10, 480, 120);
+            TranslationPair[] pairs =
+            [
+                new() { Target = "第一行翻译", Bounds = new() { X = 8, Y = 10, Width = 300, Height = 22 } },
+                new() { Target = "第二行翻译并保持原来的位置", Bounds = new() { X = 8, Y = 70, Width = 400, Height = 22 } },
+            ];
+            Assert.True(NativeTextReplace.TryPaint(g, screen, selection, pairs, "", family));
+            int BrightPixels(int top, int bottom)
+            {
+                var count = 0;
+                for (var y = top; y < bottom; y++)
+                for (var x = 18; x < 300; x++)
+                    if (NativeTextReplace.Luma(result.GetPixel(x, y)) > 0.7f) count++;
+                return count;
+            }
+            Assert.True(BrightPixels(20, 42) > 20);
+            Assert.True(BrightPixels(80, 102) > 20);
+            Assert.Equal(0, BrightPixels(48, 72));
+        });
+    }
+
+    [Fact]
+    public void Result_font_uses_median_line_height_and_ignores_tiny_boxes()
+    {
+        var pairs = new[]
+        {
+            new Glance.Core.TranslationPair { Bounds = new() { Height = 4 } },
+            new Glance.Core.TranslationPair { Bounds = new() { Height = 20 } },
+            new Glance.Core.TranslationPair { Bounds = new() { Height = 22 } },
+            new Glance.Core.TranslationPair { Bounds = new() { Height = 24 } },
+        };
+        Assert.Equal(20.9f, NativeTextReplace.ResultFontPixels(pairs), 2);
+        Assert.Equal(16f, NativeTextReplace.ResultFontPixels([]));
+    }
+
+    [Fact]
     public void Contrasting_dark_bg_is_white()
         => Assert.Equal(Color.White, NativeTextReplace.Contrasting(Color.FromArgb(20, 40, 80)));
 
@@ -157,11 +219,6 @@ public class NativeTextReplaceTests
             ]);
 
             using var painted = overlay.RenderToBitmapForTests();
-            var outDir = @"D:\code\Glance\artifacts\selftest-replace";
-            Directory.CreateDirectory(outDir);
-            var png = Path.Combine(outDir, "about-long-zh.png");
-            painted.Save(png, ImageFormat.Png);
-
             var darkInk = 0;
             var lightBg = 0;
             var samples = 0;
@@ -177,9 +234,9 @@ public class NativeTextReplaceTests
 
             Assert.True(samples > 0);
             Assert.True(darkInk * 100 >= samples * 4,
-                $"long Chinese replace must leave readable dark ink, got {darkInk}/{samples} (see {png})");
+                $"long Chinese replace must leave readable dark ink, got {darkInk}/{samples}");
             Assert.True(lightBg * 100 >= samples * 40,
-                $"white card must stay light, got {lightBg}/{samples} (see {png})");
+                $"white card must stay light, got {lightBg}/{samples}");
         });
     }
 
