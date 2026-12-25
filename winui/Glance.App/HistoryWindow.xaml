@@ -31,7 +31,11 @@
                             <TextBlock Text="{x:Bind Time}" FontSize="12" Opacity="0.65" />
                             <TextBlock Text="{x:Bind Source}" TextWrapping="Wrap" MaxLines="4" />
                             <TextBlock Text="{x:Bind Target}" TextWrapping="Wrap" MaxLines="6" FontWeight="SemiBold" />
-                            <Button Content="复制译文" Tag="{x:Bind Target}" Click="OnCopyClick" />
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Content="复制原文" Tag="{x:Bind Source}" Click="OnCopyClick" />
+                                <Button Content="复制译文" Tag="{x:Bind Target}" Click="OnCopyClick" />
+                                <Button Content="删除" Tag="{x:Bind Entry}" Click="OnDeleteClick" />
+                            </StackPanel>
                         </StackPanel>
                     </DataTemplate>
                 </ListView.ItemTemplate>

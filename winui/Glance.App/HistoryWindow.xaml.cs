@@ -7,6 +7,7 @@ namespace Glance.App;
 
 public sealed class HistoryRow
 {
+    public TranslationHistoryEntry? Entry { get; init; }
     public string Source { get; init; } = "";
     public string Target { get; init; } = "";
     public string Time { get; init; } = "";
@@ -34,7 +35,7 @@ public sealed partial class HistoryWindow : Window
             Notice.Text = "";
             Filter();
         }
-        catch (IOException ex) { Notice.Text = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
         finally { _loading = false; }
     }
 
@@ -44,9 +45,10 @@ public sealed partial class HistoryWindow : Window
         HistoryList.ItemsSource = _entries
             .Where(e => query.Length == 0 || e.Source.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || e.Target.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .Select(e => new HistoryRow { Source = e.Source, Target = e.Target, Time = e.Time.ToLocalTime().ToString("g") })
+            .Select(e => new HistoryRow { Entry = e, Source = e.Source, Target = e.Target, Time = e.Time.ToLocalTime().ToString("g") })
             .ToList();
-        if (_entries.Count == 0) Notice.Text = SaveSwitch.IsOn ? "暂无记录" : "记录已关闭";
+        Notice.Text = _entries.Count == 0 ? (SaveSwitch.IsOn ? "暂无记录" : "记录已关闭")
+            : HistoryList.Items.Count == 0 ? "没有匹配的记录" : "";
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)
@@ -74,7 +76,7 @@ public sealed partial class HistoryWindow : Window
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         try { AppServices.Current.History.Clear(); Refresh(); }
-        catch (IOException ex) { Notice.Text = ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
     }
 
     private void OnCopyClick(object sender, RoutedEventArgs e)
@@ -85,8 +87,21 @@ public sealed partial class HistoryWindow : Window
             var package = new DataPackage();
             package.SetText(text);
             Clipboard.SetContent(package);
-            Notice.Text = "已复制译文";
+            Notice.Text = "已复制";
         }
         catch (Exception) { Notice.Text = "复制失败，请重试"; }
+    }
+
+    private async void OnDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: TranslationHistoryEntry entry }) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = AppTitleBar.XamlRoot, Title = "删除这条记录？",
+            PrimaryButtonText = "删除", CloseButtonText = "取消"
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        try { AppServices.Current.History.Remove(entry); Refresh(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Notice.Text = ex.Message; }
     }
 }

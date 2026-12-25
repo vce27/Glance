@@ -136,6 +136,7 @@ public sealed class CaptureOverlayForm : Form
         _dimmed = CreateDimmed(_screen);
 
         FormBorderStyle = FormBorderStyle.None;
+        AutoScaleMode = AutoScaleMode.None;
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
@@ -347,6 +348,25 @@ public sealed class CaptureOverlayForm : Form
         LayoutToolbar(out _compareToggle, out _copyButton);
         DrawCompareToggle(g);
         DrawCopyButton(g);
+        DrawShortcutHint(g);
+    }
+
+    private void DrawShortcutHint(Graphics g)
+    {
+        var text = "C 对比 · Ctrl+C 原文 · Ctrl+Shift+C 译文 · Esc 关闭";
+        var size = TextRenderer.MeasureText(g, text, _uiFont);
+        if (size.Width + 20 > Width || size.Height + 12 > Height) return;
+        var hint = new Rectangle((Width - size.Width - 20) / 2, Height - size.Height - 20,
+            size.Width + 20, size.Height + 12);
+        if (hint.IntersectsWith(_selection) || hint.IntersectsWith(_translationCard)
+            || hint.IntersectsWith(_compareToggle) || hint.IntersectsWith(_copyButton))
+            hint.Y = 8;
+        if (hint.IntersectsWith(_selection) || hint.IntersectsWith(_translationCard)
+            || hint.IntersectsWith(_compareToggle) || hint.IntersectsWith(_copyButton)) return;
+        using var path = RoundedRect(hint, hint.Height / 2);
+        g.FillPath(_statusBg, path);
+        TextRenderer.DrawText(g, text, _uiFont, hint, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
 
     private void DrawTranslationInSelection(Graphics g)
@@ -987,6 +1007,11 @@ public sealed class CaptureOverlayForm : Form
         }
         dirty.Intersect(ClientRectangle);
         if (!dirty.IsEmpty) Invalidate(dirty);
+        if (_showingResult)
+        {
+            Invalidate(new Rectangle(0, 0, Width, 48));
+            Invalidate(new Rectangle(0, Math.Max(0, Height - 48), Width, 48));
+        }
     }
 
     private void CopyOcrText()

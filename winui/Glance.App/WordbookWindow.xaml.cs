@@ -9,6 +9,7 @@ public sealed partial class WordbookWindow : Window
     private readonly TtsPlayer _tts = new();
     private readonly CancellationTokenSource _backfillCancellation = new();
     private bool _backfillStarted;
+    private List<WordbookEntry> _entries = [];
 
     public WordbookWindow()
     {
@@ -44,8 +45,7 @@ public sealed partial class WordbookWindow : Window
 
     public void Refresh()
     {
-        List<WordbookEntry> entries;
-        try { entries = AppServices.Current.Wordbook.Load(); }
+        try { _entries = AppServices.Current.Wordbook.Load(); }
         catch (IOException ex)
         {
             WordList.Visibility = Visibility.Collapsed;
@@ -53,8 +53,20 @@ public sealed partial class WordbookWindow : Window
             EmptyText.Visibility = Visibility.Visible;
             return;
         }
-        EmptyText.Text = "还没有词条。在翻译窗口点星标收藏。";
-        var rows = entries
+        Filter();
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (WordList is not null && EmptyText is not null) Filter();
+    }
+
+    private void Filter()
+    {
+        var query = WordSearchBox.Text.Trim();
+        var rows = _entries
+            .Where(e => query.Length == 0 || e.Word.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || WordbookStore.FormatSenses(e).Contains(query, StringComparison.OrdinalIgnoreCase))
             .Select(e => new WordbookRow
             {
                 Id = e.Id,
@@ -65,6 +77,7 @@ public sealed partial class WordbookWindow : Window
             })
             .ToList();
         WordList.ItemsSource = rows;
+        EmptyText.Text = query.Length > 0 ? "没有匹配的词条。" : "还没有词条。在翻译窗口点星标收藏。";
         EmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         WordList.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }

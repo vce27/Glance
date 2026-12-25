@@ -11,6 +11,8 @@
         VerticalScrollBarVisibility="Auto"
         HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="10">
+            <Expander Header="划词取词" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8">
             <ToggleSwitch
                 x:Name="WordCaptureSwitch"
                 Header="划词取词"
@@ -40,7 +42,11 @@
                     TextWrapping="Wrap"
                     Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。" />
             </StackPanel>
+            </StackPanel>
+            </Expander>
 
+            <Expander Header="翻译与网络" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8">
             <TextBlock Text="文本引擎" />
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <RadioButton x:Name="EngineBing" Content="必应" GroupName="Engine" Checked="OnEngineChanged" />
@@ -64,7 +70,11 @@
                 <PasswordBox x:Name="LlmApiKeyBox" Header="API Key" PasswordChanged="OnLlmApiKeyChanged" />
                 <TextBox x:Name="LlmModelBox" Header="Model" LostFocus="OnFieldCommit" />
             </StackPanel>
+            </StackPanel>
+            </Expander>
 
+            <Expander Header="常规与截图" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8">
             <ToggleSwitch
                 x:Name="AutostartSwitch"
                 Header="开机自启"
@@ -88,7 +98,11 @@
                 OffContent="关"
                 OnContent="开"
                 Toggled="OnToggle" />
+            <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
+                       Text="截图选区会发送至有道进行识别和翻译。选择 Bing 或 AI 润色时，识别出的文字会发送至对应服务。" />
 
+            </StackPanel>
+            </Expander>
             <Border BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="8" Padding="12">
                 <StackPanel Spacing="8">
@@ -99,6 +113,10 @@
                                Text="在后台下载，退出 Glance 后自动安装。" />
                     <TextBlock x:Name="UpdateStatusText" Opacity="0.85" TextWrapping="Wrap" />
                     <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100"
+                                 Height="8" CornerRadius="4" HorizontalAlignment="Stretch"
+                                 Foreground="{StaticResource GlanceAccentBrush}"
+                                 Background="#FFD5E6F5"
+                                 AutomationProperties.Name="更新下载进度"
                                  Visibility="Collapsed" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="CheckUpdateButton" Content="检查更新" Click="OnCheckUpdateClick" />
@@ -115,6 +133,8 @@
                 </StackPanel>
             </Border>
 
+            <Expander Header="快捷键" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="8">
             <StackPanel Spacing="4">
                 <TextBlock Opacity="0.8" Text="截屏翻译热键" />
                 <Button
@@ -143,6 +163,8 @@
                     ToolTipService.ToolTip="点击后按下快捷键；Backspace 清空；Esc 取消" />
             </StackPanel>
 
+            </StackPanel>
+            </Expander>
             <TextBlock x:Name="StatusText" Opacity="0.7" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

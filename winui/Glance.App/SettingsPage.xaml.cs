@@ -442,7 +442,8 @@ public sealed partial class SettingsPage : Page
         UpdateNotesPanel.Visibility = available && !string.IsNullOrWhiteSpace(outcome?.Notes)
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateNotesText.Text = outcome?.Notes ?? "";
-        UpdateProgressBar.Visibility = updates.IsDownloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgressBar.Visibility = updates.IsDownloading || updates.IsDownloadReady
+            ? Visibility.Visible : Visibility.Collapsed;
         UpdateProgressBar.IsIndeterminate = updates.IsDownloading && updates.DownloadProgress == 0;
         UpdateProgressBar.Value = updates.DownloadProgress;
         ApplyUpdateButton.Visibility = available && !updates.IsDownloading ? Visibility.Visible : Visibility.Collapsed;
@@ -530,7 +531,12 @@ public sealed partial class SettingsPage : Page
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_updateApplying && !_services.Updates.IsDownloadReady)
+                {
                     UpdateStatusText.Text = $"正在下载更新… {p}%";
+                    UpdateProgressBar.Visibility = Visibility.Visible;
+                    UpdateProgressBar.IsIndeterminate = false;
+                    UpdateProgressBar.Value = Math.Clamp(p, 0, 100);
+                }
             }));
         var result = await _services.Updates.ApplyAsync(progress);
         // ApplyUpdatesAndRestart normally exits; if we are still here, re-enable UI.

@@ -44,12 +44,37 @@ public sealed class TranslationHistoryStore(string directory)
         lock (_gate) SaveUnlocked([]);
     }
 
+    public bool Remove(TranslationHistoryEntry entry)
+    {
+        lock (_gate)
+        {
+            var entries = LoadUnlocked();
+            if (!entries.Remove(entry)) return false;
+            SaveUnlocked(entries);
+            return true;
+        }
+    }
+
     private void SaveUnlocked(List<TranslationHistoryEntry> entries)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-        var temp = _file + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(entries));
-        if (File.Exists(_file)) File.Replace(temp, _file, null);
-        else File.Move(temp, _file);
+        var temp = _file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(entries));
+            for (var attempt = 0; ; attempt++)
+            {
+                try { File.Move(temp, _file, overwrite: true); break; }
+                catch (Exception ex) when (attempt < 5 && (ex is IOException or UnauthorizedAccessException))
+                {
+                    Thread.Sleep(20 << attempt);
+                }
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 }

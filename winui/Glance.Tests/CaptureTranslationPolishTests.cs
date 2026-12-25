@@ -193,7 +193,25 @@ public class CaptureTranslationPolishTests
         Assert.Single(next.Pairs);
         Assert.Equal("a b", next.Pairs[0].Source);
         Assert.Equal("用 Claude 创造一切", next.Pairs[0].Target);
-        Assert.NotNull(next.Pairs[0].Bounds);
+        Assert.Null(next.Pairs[0].Bounds);
+    }
+
+    [Fact]
+    public void ApplySingleTarget_uses_union_of_complete_bounds()
+    {
+        var response = new TranslationResponse
+        {
+            Pairs =
+            [
+                new() { Source = "a", Bounds = new() { X = 10, Y = 5, Width = 40, Height = 15 } },
+                new() { Source = "b", Bounds = new() { X = 5, Y = 25, Width = 70, Height = 15 } },
+            ],
+        };
+        var box = CaptureTranslationPolish.ApplySingleTarget(response, "a b", "译文").Pairs[0].Bounds!;
+        Assert.Equal(5, box.X);
+        Assert.Equal(5, box.Y);
+        Assert.Equal(70, box.Width);
+        Assert.Equal(35, box.Height);
     }
 
     [Theory]

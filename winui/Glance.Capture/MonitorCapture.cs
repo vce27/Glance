@@ -62,7 +62,17 @@ public static class MonitorCapture
         var h = Math.Max(1, bottom - top);
         using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
-            g.CopyFromScreen(left, top, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+        {
+            g.Clear(Color.Black);
+            var requested = new Rectangle(left, top, w, h);
+            foreach (var screen in Screen.AllScreens)
+            {
+                var part = Rectangle.Intersect(requested, screen.Bounds);
+                if (part.Width <= 0 || part.Height <= 0) continue;
+                g.CopyFromScreen(part.Location, new Point(part.X - left, part.Y - top), part.Size,
+                    CopyPixelOperation.SourceCopy);
+            }
+        }
         using var ms = new MemoryStream();
         bmp.Save(ms, ImageFormat.Png);
         return ms.ToArray();

@@ -101,7 +101,7 @@ public sealed class CaptureService
                     var sel = overlay.Result.Selection;
                     var png = MonitorCapture.CropToPng(snapshot.Bitmap, sel);
 
-                    overlay.ShowLoading(mode == CaptureMode.CopyText ? "识别中… Esc 取消" : "翻译中… Esc 取消");
+                    overlay.ShowLoading(mode == CaptureMode.CopyText ? "识别中… Esc 取消" : "识别并翻译中… Esc 取消");
                     Application.DoEvents();
 
                     TranslationResponse response;
@@ -270,6 +270,7 @@ public sealed class CaptureService
         bool polishTargets)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         // 有道英汉互译：自动+中/英时交给服务端 to=auto，避免中文界面翻成中文。
         var (from, to) = LangResolve.ResolveForImage(settings.FromLang, settings.ToLang);
         TranslationResponse ocr;
@@ -288,6 +289,7 @@ public sealed class CaptureService
                 throw new TimeoutException("识别请求超时");
             }
         }
+        System.Diagnostics.Debug.WriteLine($"Screenshot OCR: {timer.ElapsedMilliseconds} ms");
         // 有道/机翻常丢行首 •；按原文回填后再上屏。
         ocr = WithPreservedListMarkers(ocr);
         if (!polishTargets)
@@ -300,16 +302,24 @@ public sealed class CaptureService
         if (ocr.Pairs.Count == 0 || CaptureTranslationPolish.ShouldSkipPolish(ocr.Pairs))
             return ocr;
 
+        using var polishTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        using var polish = CancellationTokenSource.CreateLinkedTokenSource(linked.Token, polishTimeout.Token);
+        timer.Restart();
         try
         {
             var polished = WithPreservedListMarkers(
-                PolishWhilePumping(overlay, pulse, ocr, settings, linked, ct));
+                PolishWhilePumping(overlay, pulse, ocr, settings, polish, ct));
             if (overlay.IsDisposed || !overlay.IsShowingResult)
                 return ocr;
             // 用户已在看有道结果；润色好了再悄悄换上。
             overlay.ShowTranslatedResult(DecodeImagePayload(polished.RenderedImageBase64), polished.Pairs);
             Application.DoEvents();
             return polished;
+        }
+        catch (OperationCanceledException) when (polishTimeout.IsCancellationRequested && !linked.IsCancellationRequested
+            && !overlay.IsDisposed && overlay.Result?.Kind != CaptureOverlayResultKind.Cancelled && !ct.IsCancellationRequested)
+        {
+            return ocr;
         }
         catch (OperationCanceledException)
         {
@@ -320,6 +330,7 @@ public sealed class CaptureService
             // Bing/LLM 失败时保留有道 OCR 译文，不打断截图流程。
             return ocr;
         }
+        finally { System.Diagnostics.Debug.WriteLine($"Screenshot polish: {timer.ElapsedMilliseconds} ms"); }
     }
 
     private TranslationResponse PolishWhilePumping(

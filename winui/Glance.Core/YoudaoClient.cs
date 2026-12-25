@@ -111,7 +111,8 @@ public sealed class YoudaoClient
                 System.Globalization.CultureInfo.InvariantCulture, out var w)) return null;
         if (!double.TryParse(parts[3].Trim(), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var h)) return null;
-        if (w <= 0 || h <= 0) return null;
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(w) || !double.IsFinite(h)
+            || w <= 0 || h <= 0) return null;
         return new TranslationBounds { X = x, Y = y, Width = w, Height = h };
     }
 }

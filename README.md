@@ -56,6 +56,8 @@ winui/
 
 ## Updates (Velopack)
 
+正式版本从 `1.0.0` 开始。每次发布递增末位，达到 10 时向前进位，例如 `1.0.9` → `1.1.0`，`1.9.9` → `2.0.0`。
+
 Install via `Glance-win-Setup.exe` from GitHub Releases. Then:
 
 - Settings → **自动检查**: startup check, notify when a newer release exists

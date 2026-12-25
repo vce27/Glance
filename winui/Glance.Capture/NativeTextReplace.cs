@@ -11,6 +11,10 @@ internal static class NativeTextReplace
 {
     public readonly record struct Region(Rectangle Box, string Text);
 
+    private static bool ValidBounds(Glance.Core.TranslationBounds? b) => b is not null
+        && double.IsFinite(b.X) && double.IsFinite(b.Y)
+        && double.IsFinite(b.Width) && double.IsFinite(b.Height) && b.Width > 0 && b.Height > 0;
+
     /// <summary>有框用框；无框时用整段选区（图标名/字幕一行）。</summary>
     public static List<Region> ResolveRegions(
         Rectangle selection,
@@ -18,17 +22,21 @@ internal static class NativeTextReplace
         string fallbackText)
     {
         var list = new List<Region>();
+        var targets = pairs.Where(p => !string.IsNullOrWhiteSpace(p.Target)).ToList();
+        // A partial set of boxes cannot position the remaining text reliably.
+        if (targets.Count > 0 && targets.Any(p => !ValidBounds(p.Bounds)))
+            return selection.IsEmpty ? list : [new Region(selection, string.Join("\n", targets.Select(p => p.Target.Trim())))];
 
-        foreach (var p in pairs)
+        foreach (var p in targets)
         {
-            if (p.Bounds is null || string.IsNullOrWhiteSpace(p.Target)) continue;
-            var b = p.Bounds;
+            var b = p.Bounds!;
             // Bounds are crop-local pixels (same space as the selection content).
-            var rx = selection.X + (int)Math.Round(b.X);
-            var ry = selection.Y + (int)Math.Round(b.Y);
-            var rw = Math.Max(8, (int)Math.Round(b.Width));
-            var rh = Math.Max(10, (int)Math.Round(b.Height));
-            var box = Rectangle.Intersect(selection, new Rectangle(rx, ry, rw, rh));
+            var left = (int)Math.Clamp(Math.Floor(b.X), 0, selection.Width);
+            var top = (int)Math.Clamp(Math.Floor(b.Y), 0, selection.Height);
+            var right = (int)Math.Clamp(Math.Ceiling(b.X + b.Width), 0, selection.Width);
+            var bottom = (int)Math.Clamp(Math.Ceiling(b.Y + b.Height), 0, selection.Height);
+            var box = Rectangle.FromLTRB(selection.X + left, selection.Y + top,
+                selection.X + right, selection.Y + bottom);
             if (box.Width > 0 && box.Height > 0)
                 list.Add(new Region(box, p.Target.Trim()));
         }
@@ -66,10 +74,12 @@ internal static class NativeTextReplace
             : fallbackText.Trim();
 
         // Preserve real OCR positions. Only use the whole selection for missing or tiny bounds.
+        var partialBounds = pairs.Count(p => !string.IsNullOrWhiteSpace(p.Target)) > 1
+            && pairs.Any(p => !string.IsNullOrWhiteSpace(p.Target) && !ValidBounds(p.Bounds));
         var usableBounds = pairs.Any(p => p.Bounds is { Height: >= 15, Width: > 0 });
-        if (!usableBounds && ShouldPaintAsSingleBlock(regions, joined))
+        if (partialBounds || (!usableBounds && ShouldPaintAsSingleBlock(regions, joined)))
         {
-            PaintSingleBlock(g, screen, selection, joined, fontFamily, fontPixels);
+            PaintSingleBlock(g, screen, selection, partialBounds ? regions[0].Text : joined, fontFamily, fontPixels);
             return true;
         }
 
@@ -363,7 +373,18 @@ internal static class NativeTextReplace
             flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
         if (size.Height > textBox.Height && fontPixels > 10)
         {
-            var smaller = Math.Max(10, fontPixels * textBox.Height / size.Height);
+            var lo = 10f;
+            var hi = fontPixels;
+            for (var i = 0; i < 8; i++)
+            {
+                var mid = (lo + hi) / 2;
+                using var candidate = new Font(family, mid, FontStyle.Regular, GraphicsUnit.Pixel);
+                var measured = TextRenderer.MeasureText(g, text, candidate, new Size(textBox.Width, int.MaxValue),
+                    flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                if (measured.Height <= textBox.Height) lo = mid;
+                else hi = mid;
+            }
+            var smaller = lo;
             using var fitted = new Font(family, smaller, FontStyle.Regular, GraphicsUnit.Pixel);
             TextRenderer.DrawText(g, text, fitted, textBox, fg,
                 flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.EndEllipsis);

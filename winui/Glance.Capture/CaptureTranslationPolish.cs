@@ -82,14 +82,18 @@ internal static class CaptureTranslationPolish
         if (string.IsNullOrWhiteSpace(target))
             return response;
 
+        var boxes = response.Pairs.Where(p => !string.IsNullOrWhiteSpace(p.Source)).Select(p => p.Bounds).ToList();
         TranslationBounds? bounds = null;
-        foreach (var p in response.Pairs)
+        if (boxes.Count > 0 && boxes.All(b => b is { Width: > 0, Height: > 0 }))
         {
-            if (p.Bounds is not null)
+            var left = boxes.Min(b => b!.X);
+            var top = boxes.Min(b => b!.Y);
+            bounds = new TranslationBounds
             {
-                bounds = p.Bounds;
-                break;
-            }
+                X = left, Y = top,
+                Width = boxes.Max(b => b!.X + b.Width) - left,
+                Height = boxes.Max(b => b!.Y + b.Height) - top,
+            };
         }
 
         return new TranslationResponse

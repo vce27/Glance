@@ -120,6 +120,43 @@ public class NativeTextReplaceTests
             new Rectangle(0, 0, 40, 20), [], ""));
 
     [Fact]
+    public void ResolveRegions_keeps_all_text_when_some_bounds_are_missing()
+    {
+        var selection = new Rectangle(10, 20, 300, 100);
+        var regions = NativeTextReplace.ResolveRegions(selection,
+        [
+            new() { Target = "第一行", Bounds = new() { X = 5, Y = 5, Width = 80, Height = 20 } },
+            new() { Target = "第二行" },
+        ], "");
+        var region = Assert.Single(regions);
+        Assert.Equal(selection, region.Box);
+        Assert.Equal("第一行\n第二行", region.Text);
+    }
+
+    [Fact]
+    public void ResolveRegions_clips_fractional_bounds_to_selection()
+    {
+        var regions = NativeTextReplace.ResolveRegions(new Rectangle(100, 200, 80, 30),
+            [new() { Target = "译文", Bounds = new() { X = -2.5, Y = 2.5, Width = 100, Height = 40 } }], "");
+        Assert.Equal(Rectangle.FromLTRB(100, 202, 180, 230), Assert.Single(regions).Box);
+    }
+
+    [Fact]
+    public void Overlay_uses_physical_pixel_bounds_on_a_monitor_with_negative_coordinates()
+    {
+        TestSource.RunSta(() =>
+        {
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(-800, -100, 800, 600),
+                Bitmap = new Bitmap(800, 600),
+            });
+            Assert.Equal(new Rectangle(-800, -100, 800, 600), overlay.Bounds);
+            Assert.Equal(System.Windows.Forms.AutoScaleMode.None, overlay.AutoScaleMode);
+        });
+    }
+
+    [Fact]
     public void SampleBackground_avoids_bright_ink_on_dark_wallpaper()
     {
         using var bmp = new Bitmap(200, 80, PixelFormat.Format32bppArgb);
