@@ -16,6 +16,7 @@ tools/
 *.jpeg
 !assets/*.jpg
 !legacy-tauri/assets/*.jpg
+!docs/screenshots/*.jpg
 winui/**/bin/
 winui/**/obj/
 winui/publish/

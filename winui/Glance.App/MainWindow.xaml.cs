@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 
@@ -18,7 +19,7 @@ public sealed partial class MainWindow : Window
 
         SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
 
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 304));
+        ResizeLogical(720, 380);
         RootFrame.Navigate(typeof(MainPage));
 
         AppWindow.Closing += (_, e) =>
@@ -47,8 +48,20 @@ public sealed partial class MainWindow : Window
     public void SetContentHeight(bool settingsOpen)
     {
         var size = AppWindow.Size;
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Width, settingsOpen ? 720 : 304));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Width, ScalePixels(settingsOpen ? 720 : 380)));
     }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    private int ScalePixels(int logicalPixels)
+    {
+        var dpi = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        return (int)Math.Round(logicalPixels * (dpi == 0 ? 96 : dpi) / 96.0);
+    }
+
+    private void ResizeLogical(int width, int height) =>
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(ScalePixels(width), ScalePixels(height)));
 
     public void AllowClose() => _allowClose = true;
 }

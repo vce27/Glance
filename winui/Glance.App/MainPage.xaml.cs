@@ -35,6 +35,7 @@ public sealed partial class MainPage : Page
         (TextTranslateEngine.Yandex, "Yandex"),
         (TextTranslateEngine.Iciba, "词霸"),
         (TextTranslateEngine.Llm, "AI 大模型"),
+        (TextTranslateEngine.Offline, "离线"),
     ];
 
     private static readonly Dictionary<string, string> TtsLangMap = new()
@@ -115,6 +116,7 @@ public sealed partial class MainPage : Page
         LlmBaseUrlBox.Text = _settings.LlmConfig.BaseUrl;
         LlmApiKeyBox.Password = _settings.LlmConfig.ApiKey;
         LlmModelBox.Text = _settings.LlmConfig.Model;
+        RefreshOfflinePack();
         ApplyProxyUi();
         UpdateThemeButtonGlyph();
         HighlightEngine();
@@ -183,6 +185,42 @@ public sealed partial class MainPage : Page
         UpdateEngineDependentUi();
         PersistSettings();
         _ = TranslateNowAsync();
+    }
+
+    private void RefreshOfflinePack()
+    {
+        var installed = _services.Translator.OfflinePack.IsInstalled();
+        OfflinePackStatus.Text = installed
+            ? "英↔中语言包已安装，可离线翻译文本"
+            : "未安装。下载一次后可离线翻译英中文本。";
+        OfflineDownloadButton.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void OnOfflineDownload(object sender, RoutedEventArgs e)
+    {
+        OfflineDownloadButton.IsEnabled = false;
+        OfflinePackProgress.Visibility = Visibility.Visible;
+        OfflinePackProgress.IsIndeterminate = true;
+        try
+        {
+            var progress = new Progress<OfflineMtProgress>(p =>
+            {
+                OfflinePackStatus.Text = p.Message;
+                OfflinePackProgress.IsIndeterminate = false;
+                OfflinePackProgress.Value = p.Percent;
+            });
+            await _services.Translator.OfflinePack.InstallAsync(null, progress);
+            RefreshOfflinePack();
+        }
+        catch (Exception ex)
+        {
+            OfflinePackStatus.Text = $"下载失败，请重试。{ex.Message}";
+        }
+        finally
+        {
+            OfflineDownloadButton.IsEnabled = true;
+            OfflinePackProgress.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void UpdateEngineDependentUi()

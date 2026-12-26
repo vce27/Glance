@@ -2,6 +2,10 @@
 
 Screenshot OCR / translate desktop app for Windows. Native **WinUI 3 + Mica** rewrite of the former Tauri/WebView build.
 
+## Screenshot
+
+![Glance translating English text into Simplified Chinese](docs/screenshots/glance-translation.jpg)
+
 ## Requirements
 
 - Windows 10 1809+ (Windows 11 recommended)
@@ -71,3 +75,21 @@ Configured in settings (Tauri-style strings still accepted), e.g. `F4`, `Alt+M`,
 ## Legacy
 
 The previous Tauri implementation lives under `legacy-tauri/` for reference. Windows development continues on this WinUI tree.
+
+### 小体积框架依赖版（可选）
+
+默认发布仍包含运行时，适合直接安装。开发者也可以使用框架依赖发布配置生成较小的版本。
+
+```powershell
+dotnet publish winui/Glance.App/Glance.App.csproj -c Release -r win-x64 -p:Platform=x64 -p:PublishProfile=FrameworkDependent -o publish/framework-dependent
+vpk pack --packId Glance --packVersion 1.0.0 --packDir publish/framework-dependent --mainExe Glance.exe --packTitle Glance --packAuthors vce27 --outputDir artifacts/framework-dependent --runtime win-x64
+```
+
+目标电脑需要安装匹配架构的 .NET 10 Desktop Runtime 和与项目所用 Windows App SDK 版本兼容的 Windows App Runtime。上述测试打包命令不会自动安装这些运行时。便携版同样需要它们。
+
+
+## 离线翻译
+
+在设置中的「离线翻译语言包」下载英↔中语言包。语言包独立于安装包，首次下载需要联网。安装后可在文本引擎中选择「离线」，在线引擎失败时也会对支持的英中方向尝试离线翻译。
+
+语言包约 391 MiB，来自 [Glance offline-mt-v1](https://github.com/vce27/Glance/releases/tag/offline-mt-v1)。离线翻译仅覆盖文本英中互译，截图识别仍取决于现有 OCR 服务。

@@ -9,6 +9,7 @@ public enum TextTranslateEngine
     Yandex,
     Iciba,
     Llm,
+    Offline,
 }
 
 public enum ProxyMode
