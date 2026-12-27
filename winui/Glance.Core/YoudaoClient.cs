@@ -8,13 +8,8 @@ namespace Glance.Core;
 public sealed class YoudaoClient
 {
     private const string ImageTranslateSecret = "VPaHE3kX_vl4BhgYiu2n";
-    private const string DefaultClientele = "deskdict";
-    private HttpClient? _http;
-    private string _proxyKey = "\0";
-
-    public YoudaoClient()
-    {
-    }
+    private const string Clientele = "deskdict";
+    private readonly ProxiedHttp _http = new();
 
     public async Task<TranslationResponse> TranslateImageAsync(
         byte[] bytes,
@@ -25,43 +20,30 @@ public sealed class YoudaoClient
         TranslatorSettings settings,
         CancellationToken ct = default)
     {
-        var clientele = string.IsNullOrWhiteSpace(settings.Clientele) ? DefaultClientele : settings.Clientele;
         var salt = RandomSalt();
-        var sign = BuildUploadSign(clientele, bytes, salt);
-        var http = ClientFor(settings);
+        var sign = BuildUploadSign(Clientele, bytes, salt);
 
         using var form = new MultipartFormDataContent();
         var fileContent = new ByteArrayContent(bytes);
         fileContent.Headers.ContentType = new MediaTypeHeaderValue(mimeType);
         form.Add(fileContent, "multipartFile", fileName);
-        form.Add(new StringContent(clientele), "clientele");
+        form.Add(new StringContent(Clientele), "clientele");
         form.Add(new StringContent(salt), "salt");
         form.Add(new StringContent(sign), "sign");
         form.Add(new StringContent(fromLang), "from");
         form.Add(new StringContent(toLang), "to");
-        form.Add(new StringContent("true"), "isSaveHistory");
-        form.Add(new StringContent("true"), "isSyncSaveHistory");
+        // Do not ask Youdao to keep OCR images in cloud history (screens may contain secrets).
+        form.Add(new StringContent("false"), "isSaveHistory");
+        form.Add(new StringContent("false"), "isSyncSaveHistory");
         form.Add(new StringContent("photo_translate"), "funDesc");
 
-        using var resp = await http.PostAsync("https://ocrtran.youdao.com/ocr/imgtranocr", form, ct);
+        using var resp = await _http.Get(settings).PostAsync("https://ocrtran.youdao.com/ocr/imgtranocr", form, ct);
         resp.EnsureSuccessStatusCode();
         var json = await resp.Content.ReadAsStringAsync(ct);
         var payload = JsonSerializer.Deserialize<RawTranslationResponse>(json, ConfigStore.JsonOptions)
             ?? throw new InvalidOperationException("empty youdao response");
 
         return payload.ToResponse();
-    }
-
-    private HttpClient ClientFor(TranslatorSettings settings)
-    {
-        var key = ProxyResolver.Resolve(settings) ?? "";
-        if (_http is not null && _proxyKey == key)
-            return _http;
-
-        _http?.Dispose();
-        _http = new HttpClient(ProxyResolver.CreateHandler(settings));
-        _proxyKey = key;
-        return _http;
     }
 
     internal static string BuildUploadSign(string clientele, byte[] bytes, string salt)
@@ -82,6 +64,7 @@ public sealed class YoudaoClient
 
     private sealed class RawRegion
     {
+        public string BoundingBox { get; set; } = "";
         public string Context { get; set; } = "";
         public string TranContent { get; set; } = "";
     }
@@ -90,9 +73,6 @@ public sealed class YoudaoClient
     {
         public string ErrorCode { get; set; } = "";
         public string Image { get; set; } = "";
-        public string LanFrom { get; set; } = "";
-        public string LanTo { get; set; } = "";
-        public string RequestId { get; set; } = "";
         public List<RawRegion> ResRegions { get; set; } = [];
 
         public TranslationResponse ToResponse()
@@ -102,17 +82,37 @@ public sealed class YoudaoClient
 
             var pairs = ResRegions
                 .Where(r => !string.IsNullOrEmpty(r.Context) || !string.IsNullOrEmpty(r.TranContent))
-                .Select(r => new TranslationPair { Source = r.Context, Target = r.TranContent })
+                .Select(r => new TranslationPair
+                {
+                    Source = r.Context,
+                    Target = r.TranContent,
+                    Bounds = TryParseBounds(r.BoundingBox),
+                })
                 .ToList();
 
             return new TranslationResponse
             {
-                RequestId = RequestId,
-                LanFrom = LanFrom,
-                LanTo = LanTo,
                 RenderedImageBase64 = Image,
                 Pairs = pairs,
             };
         }
+    }
+
+    private static TranslationBounds? TryParseBounds(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var parts = raw.Split(',');
+        if (parts.Length != 4) return null;
+        if (!double.TryParse(parts[0].Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var x)) return null;
+        if (!double.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var y)) return null;
+        if (!double.TryParse(parts[2].Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var w)) return null;
+        if (!double.TryParse(parts[3].Trim(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var h)) return null;
+        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(w) || !double.IsFinite(h)
+            || w <= 0 || h <= 0) return null;
+        return new TranslationBounds { X = x, Y = y, Width = w, Height = h };
     }
 }

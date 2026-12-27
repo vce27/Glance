@@ -6,12 +6,17 @@ namespace Glance.App;
 internal sealed class TrayIconHost : IDisposable
 {
     private readonly IntPtr _hwnd;
-    private readonly WndProc _proc;
+    private readonly HiddenMessageHwnd.WndProc _proc;
     private readonly Action _show;
     private readonly Action _quit;
     private readonly Action _capture;
     private readonly IntPtr _icon;
+    private readonly uint _taskbarCreated;
     private bool _added;
+    private bool _disposed;
+    private const nuint RetryTimer = 1;
+    private const uint WmTimer = 0x0113;
+    public bool IsAvailable => _added;
     private const uint WmTray = 0x8001;
     private const uint WmCommand = 0x0111;
     private const uint WmLButtonUp = 0x0202;
@@ -31,17 +36,18 @@ internal sealed class TrayIconHost : IDisposable
         _quit = quit;
         _capture = capture;
         _proc = WndProcImpl;
-        var wc = new WNDCLASS
-        {
-            lpszClassName = "GlanceTrayHidden",
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc),
-            hInstance = GetModuleHandle(null),
-        };
-        RegisterClass(ref wc);
-        _hwnd = CreateWindowEx(0, "GlanceTrayHidden", "", 0, 0, 0, 0, 0,
-            new IntPtr(-3), IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        // A message-only HWND cannot receive the Explorer TaskbarCreated broadcast.
+        _hwnd = HiddenMessageHwnd.Create("GlanceTrayHidden", _proc, messageOnly: false);
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
         _icon = AppIconLoader.LoadTrayIconHandle();
+        TryEnsureAdded();
+    }
+
+    public bool TryEnsureAdded()
+    {
+        if (_disposed) return false;
+        if (_added) return true;
         var data = new NOTIFYICONDATA
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
@@ -53,11 +59,23 @@ internal sealed class TrayIconHost : IDisposable
             szTip = "Glance",
         };
         _added = Shell_NotifyIcon(NimAdd, ref data);
+        if (_added)
+            KillTimer(_hwnd, RetryTimer);
+        else
+            SetTimer(_hwnd, RetryTimer, 5000, IntPtr.Zero);
+        return _added;
     }
 
     private IntPtr WndProcImpl(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        if (msg == WmTray)
+        if (_taskbarCreated != 0 && msg == _taskbarCreated)
+        {
+            _added = false;
+            if (!TryEnsureAdded()) _show();
+        }
+        else if (msg == WmTimer && (nuint)wParam == RetryTimer)
+            TryEnsureAdded();
+        else if (msg == WmTray)
         {
             var mouse = (uint)lParam.ToInt64() & 0xFFFF;
             if (mouse == WmLButtonUp)
@@ -90,6 +108,9 @@ internal sealed class TrayIconHost : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        KillTimer(_hwnd, RetryTimer);
         if (_added)
         {
             var data = new NOTIFYICONDATA
@@ -103,23 +124,7 @@ internal sealed class TrayIconHost : IDisposable
         }
         if (_icon != IntPtr.Zero)
             AppIconLoader.DestroyIcon(_icon);
-    }
-
-    private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct WNDCLASS
-    {
-        public uint style;
-        public IntPtr lpfnWndProc;
-        public int cbClsExtra;
-        public int cbWndExtra;
-        public IntPtr hInstance;
-        public IntPtr hIcon;
-        public IntPtr hCursor;
-        public IntPtr hbrBackground;
-        public string lpszMenuName;
-        public string lpszClassName;
+        DestroyWindow(_hwnd);
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -133,19 +138,29 @@ internal sealed class TrayIconHost : IDisposable
         public IntPtr hIcon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
         public string szTip;
+        public uint dwState;
+        public uint dwStateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+        public string szInfo;
+        public uint uTimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string szInfoTitle;
+        public uint dwInfoFlags;
+        public Guid guidItem;
+        public IntPtr hBalloonIcon;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern ushort RegisterClass(ref WNDCLASS lpWndClass);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateWindowEx(
-        int dwExStyle, string lpClassName, string lpWindowName, int dwStyle,
-        int x, int y, int nWidth, int nHeight,
-        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+    private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    private static extern nuint SetTimer(IntPtr hwnd, nuint id, uint interval, IntPtr callback);
+    [DllImport("user32.dll")]
+    private static extern bool KillTimer(IntPtr hwnd, nuint id);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -170,7 +185,4 @@ internal sealed class TrayIconHost : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandle(string? lpModuleName);
 }

@@ -1,14 +1,28 @@
+using System.Diagnostics;
 using Glance.Capture;
 using Glance.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
-using Windows.Media.Core;
-using Windows.Media.Playback;
-using Windows.Media.SpeechSynthesis;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Glance.App;
+
+public sealed class WordbookRow
+{
+    public string Id { get; init; } = "";
+    public string Word { get; init; } = "";
+    public string Phonetic { get; init; } = "";
+    public string Translation { get; init; } = "";
+    public bool HasPhonetic => !string.IsNullOrWhiteSpace(Phonetic);
+}
+
+public sealed class DictSenseRow
+{
+    public string Pos { get; init; } = "";
+    public string Meaning { get; init; } = "";
+}
 
 public sealed partial class MainPage : Page
 {
@@ -26,209 +40,172 @@ public sealed partial class MainPage : Page
         ("es", "西班牙语"),
     ];
 
-    private static readonly (TextTranslateEngine Engine, string Label)[] Engines =
-    [
-        (TextTranslateEngine.Bing, "必应"),
-        (TextTranslateEngine.Google, "Google"),
-        (TextTranslateEngine.Microsoft, "微软"),
-        (TextTranslateEngine.Transmart, "腾讯"),
-        (TextTranslateEngine.Yandex, "Yandex"),
-        (TextTranslateEngine.Iciba, "词霸"),
-        (TextTranslateEngine.Llm, "AI 大模型"),
-        (TextTranslateEngine.Offline, "离线"),
-    ];
-
-    private static readonly Dictionary<string, string> TtsLangMap = new()
-    {
-        ["zh-CHS"] = "zh-CN",
-        ["zh-CN"] = "zh-CN",
-        ["zh-CHT"] = "zh-TW",
-        ["zh-TW"] = "zh-TW",
-        ["en"] = "en-US",
-        ["ja"] = "ja-JP",
-        ["ko"] = "ko-KR",
-        ["fr"] = "fr-FR",
-        ["de"] = "de-DE",
-        ["ru"] = "ru-RU",
-        ["es"] = "es-ES",
-    };
+    private static readonly FontFamily FluentIcons = new("Segoe Fluent Icons");
+    private const string GlyphVolume = "\uE767";
+    private const string GlyphStop = "\uE71A";
+    private const string GlyphSun = "\uE706";
+    private const string GlyphMoon = "\uE708";
+    private const string GlyphStar = "\uE734";
+    private const string GlyphStarFill = "\uE735";
 
     private readonly AppServices _services;
-    private readonly SpeechSynthesizer _synth = new();
-    private readonly MediaPlayer _mediaPlayer = new();
+    private readonly TtsPlayer _tts = new();
     private TranslatorSettings _settings = new();
     private int _translateSeq;
+    private CancellationTokenSource? _translateCts;
     private DispatcherTimer? _debounce;
+    private DispatcherTimer? _statusClear;
     private bool _loadingUi;
+    private bool _syncingFavorite;
+    private bool _suppressInputTranslate;
     private bool _ttsPlaying;
+    private Button? _ttsActiveButton;
+    private string _phonetic = "";
+    private DictLookup? _dictLookup;
+    private List<DictSenseRow> _dictRows = [];
+    private bool _dictExpanded;
+    private int _phoneticSeq;
+    private bool _swapSpinning;
 
     public MainPage()
     {
         _services = AppServices.Current;
         InitializeComponent();
+        ApplyTtsIcon(InputTtsButton, playing: false);
+        ApplyTtsIcon(OutputTtsButton, playing: false);
         Loaded += OnLoaded;
-        _mediaPlayer.MediaEnded += (_, _) =>
+        Unloaded += OnUnloaded;
+        _tts.MediaEnded += () => DispatcherQueue.TryEnqueue(ResetTtsButtons);
+        _tts.MediaFailed += msg => DispatcherQueue.TryEnqueue(() =>
         {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                _ttsPlaying = false;
-                TtsButton.Content = "🔊";
-            });
-        };
+            SetStatus("朗读失败: " + (msg ?? "播放错误"));
+            ResetTtsButtons();
+        });
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _loadingUi = true;
         foreach (var (value, label) in Languages)
-        {
             FromLangBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
-            ToLangBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
-        }
-
-        foreach (var (engine, label) in Engines)
+        foreach (var (value, label) in Languages)
         {
-            var btn = new Button
-            {
-                Content = label,
-                Tag = engine,
-                Margin = new Thickness(0, 0, 8, 8),
-                MinWidth = 72,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-            };
-            btn.Click += OnEngineButtonClick;
-            EngineList.Children.Add(btn);
+            if (value == "auto") continue; // 目标语不能是「自动检测」
+            ToLangBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
         }
 
         _settings = _services.Store.LoadSettings();
         SelectLang(FromLangBox, _settings.FromLang);
-        SelectLang(ToLangBox, _settings.ToLang);
+        var toLang = _settings.ToLang is "auto" or "" ? "zh-CHS" : _settings.ToLang;
+        SelectLang(ToLangBox, toLang);
+        WordCaptureButton.IsChecked = _settings.WordCaptureEnabled;
         PinButton.IsChecked = _settings.PinOnTop;
-        AutostartSwitch.IsOn = _settings.Autostart;
-        CompareOverlaySwitch.IsOn = _settings.ShowCompareOverlay;
-        var dark = string.Equals(_settings.UiTheme, "dark", StringComparison.OrdinalIgnoreCase);
-        ThemeSwitch.IsOn = dark;
-        AutoUpdateSwitch.IsOn = _settings.AutoCheckUpdates;
-        HotkeyBox.Text = _settings.Hotkey;
-        CopyHotkeyBox.Text = _settings.CopyHotkey;
-        PopupHotkeyBox.Text = _settings.PopupShortcut ?? "";
-        CustomProxyBox.Text = _settings.CustomProxy;
-        LlmBaseUrlBox.Text = _settings.LlmConfig.BaseUrl;
-        LlmApiKeyBox.Password = _settings.LlmConfig.ApiKey;
-        LlmModelBox.Text = _settings.LlmConfig.Model;
-        RefreshOfflinePack();
-        ApplyProxyUi();
         UpdateThemeButtonGlyph();
-        HighlightEngine();
-        UpdateEngineDependentUi();
+        RefreshToolbarTooltips();
+        ClearStatus();
+        SyncFavoriteButton();
         _services.ApplyPin(_settings.PinOnTop);
-        _services.StatusChanged += msg => DispatcherQueue.TryEnqueue(() => StatusText.Text = msg);
-        _services.CaptureCompleted += result => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
-        UpdateStatusText.Text = $"当前版本 {_services.Updates.CurrentVersionDisplay}";
-        ApplyUpdateButton.Visibility = Visibility.Collapsed;
+        _services.StatusChanged += OnStatusChanged;
+        _services.CaptureCompleted += OnCaptureCompleted;
+        _services.WordCaptureChanged += OnWordCaptureChanged;
+        _services.WordbookChanged += OnWordbookChanged;
         _loadingUi = false;
 
-        if (_settings.AutoCheckUpdates)
-            _ = AutoCheckUpdatesAsync();
     }
 
-    private static readonly SolidColorBrush AccentBrush = new(Windows.UI.Color.FromArgb(0xFF, 0x00, 0x78, 0xD4));
-    private static readonly SolidColorBrush WhiteBrush = new(Microsoft.UI.Colors.White);
-    private static readonly SolidColorBrush TransparentBrush = new(Microsoft.UI.Colors.Transparent);
-    private static readonly FontFamily FluentIcons = new("Segoe Fluent Icons");
-    private FontIcon? _themeSunIcon;
-    private FontIcon? _themeMoonIcon;
-
-    private void ApplyProxyUi()
-    {
-        switch (_settings.ProxyMode)
+    private void OnStatusChanged(string message) => DispatcherQueue.TryEnqueue(() => SetStatus(message));
+    private void OnCaptureCompleted(CaptureSessionResult result) => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
+    private void OnWordbookChanged() => DispatcherQueue.TryEnqueue(SyncFavoriteButton);
+    private void OnWordCaptureChanged(bool on) => DispatcherQueue.TryEnqueue(() =>
         {
-            case ProxyMode.Custom:
-                ProxyCustom.IsChecked = true;
-                break;
-            case ProxyMode.None:
-                ProxyNone.IsChecked = true;
-                break;
-            default:
-                ProxySystem.IsChecked = true;
-                break;
-        }
-        CustomProxyBox.Visibility = _settings.ProxyMode == ProxyMode.Custom ? Visibility.Visible : Visibility.Collapsed;
+            WordCaptureButton.IsChecked = on;
+            ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
+        });
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _services.StatusChanged -= OnStatusChanged;
+        _services.CaptureCompleted -= OnCaptureCompleted;
+        _services.WordCaptureChanged -= OnWordCaptureChanged;
+        _services.WordbookChanged -= OnWordbookChanged;
+        _debounce?.Stop();
+        _statusClear?.Stop();
+        _translateSeq++;
+        _translateCts?.Cancel();
+        _phoneticSeq++;
+        _tts.Dispose();
     }
 
-    private void HighlightEngine()
+    private void SetStatus(string? message, bool autoClear = false)
     {
-        foreach (var item in EngineList.Children)
+        _statusClear?.Stop();
+        if (string.IsNullOrWhiteSpace(message))
         {
-            if (item is not Button btn || btn.Tag is not TextTranslateEngine eng) continue;
-            var selected = eng == _settings.TextTranslateEngine;
-            btn.BorderBrush = AccentBrush;
-            btn.BorderThickness = new Thickness(1);
-            if (selected)
-            {
-                btn.Background = AccentBrush;
-                btn.Foreground = WhiteBrush;
-            }
-            else
-            {
-                btn.Background = TransparentBrush;
-                btn.Foreground = AccentBrush;
-            }
+            ClearStatus();
+            return;
         }
+
+        StatusText.Text = message;
+        StatusText.Visibility = Visibility.Visible;
+        if (AppServices.Current.MainWindow is MainWindow win)
+            win.SnapToContent();
+
+        // Transient success toasts auto-hide; "翻译中…" stays until ClearStatus.
+        var transient = autoClear
+            || message.StartsWith("已", StringComparison.Ordinal)
+            || message.Contains("已开启", StringComparison.Ordinal)
+            || message.Contains("已关闭", StringComparison.Ordinal)
+            || message.Contains("已复制", StringComparison.Ordinal)
+            || message.Contains("已加入", StringComparison.Ordinal)
+            || message.Contains("已移出", StringComparison.Ordinal)
+            || message.Contains("已送入", StringComparison.Ordinal)
+            || message.Contains("截屏翻译完成", StringComparison.Ordinal);
+        if (!transient) return;
+
+        _statusClear ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
+        _statusClear.Tick -= StatusClearTick;
+        _statusClear.Tick += StatusClearTick;
+        _statusClear.Start();
     }
 
-    private void OnEngineButtonClick(object sender, RoutedEventArgs e)
+    private void StatusClearTick(object? sender, object e)
     {
-        if (sender is not Button btn || btn.Tag is not TextTranslateEngine engine) return;
-        _settings.TextTranslateEngine = engine;
-        HighlightEngine();
-        UpdateEngineDependentUi();
-        PersistSettings();
-        _ = TranslateNowAsync();
+        _statusClear?.Stop();
+        ClearStatus();
     }
 
-    private void RefreshOfflinePack()
+    private void ClearStatus()
     {
-        var installed = _services.Translator.OfflinePack.IsInstalled();
-        OfflinePackStatus.Text = installed
-            ? "英↔中语言包已安装，可离线翻译文本"
-            : "未安装。下载一次后可离线翻译英中文本。";
-        OfflineDownloadButton.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
+        _statusClear?.Stop();
+        StatusText.Text = "";
+        StatusText.Visibility = Visibility.Collapsed;
+        if (AppServices.Current.MainWindow is MainWindow win)
+            win.SnapToContent();
     }
 
-    private async void OnOfflineDownload(object sender, RoutedEventArgs e)
+    private static string EngineLabel(TextTranslateEngine engine) => engine switch
     {
-        OfflineDownloadButton.IsEnabled = false;
-        OfflinePackProgress.Visibility = Visibility.Visible;
-        OfflinePackProgress.IsIndeterminate = true;
-        try
-        {
-            var progress = new Progress<OfflineMtProgress>(p =>
-            {
-                OfflinePackStatus.Text = p.Message;
-                OfflinePackProgress.IsIndeterminate = false;
-                OfflinePackProgress.Value = p.Percent;
-            });
-            await _services.Translator.OfflinePack.InstallAsync(null, progress);
-            RefreshOfflinePack();
-        }
-        catch (Exception ex)
-        {
-            OfflinePackStatus.Text = $"下载失败，请重试。{ex.Message}";
-        }
-        finally
-        {
-            OfflineDownloadButton.IsEnabled = true;
-            OfflinePackProgress.Visibility = Visibility.Collapsed;
-        }
+        TextTranslateEngine.Llm => "AI 大模型",
+        TextTranslateEngine.Offline => "离线",
+        _ => "必应",
+    };
+
+    private void RefreshToolbarTooltips()
+    {
+        var s = _services.Store.LoadSettings();
+        ToolTipService.SetToolTip(FromLangBox, "源语言（自动检测 = 英汉互译）");
+        ToolTipService.SetToolTip(ToLangBox, "目标语言");
+        ToolTipService.SetToolTip(SwapLangButton, "交换语言");
+        ToolTipService.SetToolTip(WordCaptureButton, s.WordCaptureEnabled ? "划词取词：开" : "划词取词：关");
+        ToolTipService.SetToolTip(PinButton, "置顶窗口");
+        ToolTipService.SetToolTip(CaptureButton, Tip("截屏翻译", s.Hotkey));
+        ToolTipService.SetToolTip(WordbookButton, "生词本");
+        ToolTipService.SetToolTip(SettingsButton, "设置");
+        UpdateThemeButtonGlyph();
     }
 
-    private void UpdateEngineDependentUi()
-    {
-        LlmPanel.Visibility = _settings.TextTranslateEngine == TextTranslateEngine.Llm
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
+    private static string Tip(string name, string? hotkey)
+        => string.IsNullOrWhiteSpace(hotkey) ? name : $"{name}  ({hotkey})";
 
     private static void SelectLang(ComboBox box, string value)
     {
@@ -246,258 +223,307 @@ public sealed partial class MainPage : Page
     private static string LangValue(ComboBox box)
         => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
 
-    private void PersistSettings()
+    private static string LangLabel(ComboBox box)
+        => (box.SelectedItem as ComboBoxItem)?.Content as string ?? "";
+
+    private void PersistMainSettings()
     {
         if (_loadingUi) return;
-        _settings.FromLang = LangValue(FromLangBox);
-        _settings.ToLang = LangValue(ToLangBox);
-        _settings.PinOnTop = PinButton.IsChecked == true;
-        _settings.Autostart = AutostartSwitch.IsOn;
-        _settings.ShowCompareOverlay = CompareOverlaySwitch.IsOn;
-        _settings.UiTheme = ThemeSwitch.IsOn ? "dark" : "light";
-        _settings.Hotkey = HotkeyBox.Text.Trim();
-        _settings.CopyHotkey = CopyHotkeyBox.Text.Trim();
-        var popup = PopupHotkeyBox.Text.Trim();
-        _settings.PopupShortcut = string.IsNullOrEmpty(popup) ? null : popup;
-        _settings.CustomProxy = CustomProxyBox.Text.Trim();
-        _settings.LlmConfig.BaseUrl = LlmBaseUrlBox.Text.Trim();
-        _settings.LlmConfig.ApiKey = LlmApiKeyBox.Password;
-        _settings.LlmConfig.Model = LlmModelBox.Text.Trim();
-        _settings.AutoCheckUpdates = AutoUpdateSwitch.IsOn;
-        _services.Store.SaveSettings(_settings);
-        _services.ApplyAutostart(_settings.Autostart);
-        _services.ReregisterHotkeys(_settings);
-    }
-
-    private void OnProxyChanged(object sender, RoutedEventArgs e)
-    {
-        if (_loadingUi) return;
-        if (ProxyCustom.IsChecked == true) _settings.ProxyMode = ProxyMode.Custom;
-        else if (ProxyNone.IsChecked == true) _settings.ProxyMode = ProxyMode.None;
-        else _settings.ProxyMode = ProxyMode.System;
-        CustomProxyBox.Visibility = _settings.ProxyMode == ProxyMode.Custom ? Visibility.Visible : Visibility.Collapsed;
-        PersistSettings();
-    }
-
-    private void OnSettingsFieldCommit(object sender, RoutedEventArgs e) => PersistSettings();
-
-    private void OnLlmApiKeyChanged(object sender, RoutedEventArgs e)
-    {
-        if (_loadingUi) return;
-        _settings.LlmConfig.ApiKey = LlmApiKeyBox.Password;
-        _services.Store.SaveSettings(_settings);
+        _settings = _services.Store.Update(s =>
+        {
+            s.FromLang = LangValue(FromLangBox);
+            var to = LangValue(ToLangBox);
+            s.ToLang = to is "auto" or "" ? "zh-CHS" : to;
+            s.PinOnTop = PinButton.IsChecked == true;
+            s.UiTheme = _settings.UiTheme;
+        });
+        RefreshToolbarTooltips();
     }
 
     private void OnLangChanged(object sender, SelectionChangedEventArgs e)
     {
-        PersistSettings();
+        if (_loadingUi) return;
+        PersistMainSettings();
         _ = TranslateNowAsync();
     }
 
     private void OnSwapLang(object sender, RoutedEventArgs e)
     {
+        AnimateSwapIcon();
         var from = LangValue(FromLangBox);
         var to = LangValue(ToLangBox);
-        if (from == "auto") return;
-        SelectLang(FromLangBox, to);
-        SelectLang(ToLangBox, from);
-        PersistSettings();
+        if (to == "auto") to = "zh-CHS";
+
+        // 有道同款：源语保持「自动检测」，只翻转偏好目标（中↔英），避免每次丢掉 auto。
+        if (from == "auto")
+        {
+            SelectLang(FromLangBox, "auto");
+            if (LangResolve.IsZhFamily(to)) SelectLang(ToLangBox, "en");
+            else if (LangResolve.IsEn(to)) SelectLang(ToLangBox, "zh-CHS");
+            else SelectLang(ToLangBox, to);
+        }
+        else
+        {
+            SelectLang(FromLangBox, to);
+            SelectLang(ToLangBox, from);
+        }
+
+        _suppressInputTranslate = true;
         (InputBox.Text, OutputBox.Text) = (OutputBox.Text, InputBox.Text);
+        _suppressInputTranslate = false;
+        (InputPinyinText.Text, OutputPinyinText.Text) = (OutputPinyinText.Text, InputPinyinText.Text);
+        InputPinyinText.Visibility = string.IsNullOrWhiteSpace(InputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        OutputPinyinText.Visibility = string.IsNullOrWhiteSpace(OutputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        PersistMainSettings();
+        _ = TranslateNowAsync();
+    }
+
+    private void AnimateSwapIcon()
+    {
+        if (_swapSpinning) return;
+        _swapSpinning = true;
+        var anim = new DoubleAnimation
+        {
+            From = SwapLangRotate.Angle,
+            To = SwapLangRotate.Angle + 180,
+            Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+            EasingFunction = new CircleEase { EasingMode = EasingMode.EaseOut },
+        };
+        anim.Completed += (_, _) => _swapSpinning = false;
+        Storyboard.SetTarget(anim, SwapLangRotate);
+        Storyboard.SetTargetProperty(anim, "Angle");
+        var sb = new Storyboard();
+        sb.Children.Add(anim);
+        sb.Begin();
     }
 
     private void OnPinClick(object sender, RoutedEventArgs e)
     {
+        PersistMainSettings();
         _services.ApplyPin(PinButton.IsChecked == true);
-        PersistSettings();
     }
 
     private void OnThemeToggle(object sender, RoutedEventArgs e)
     {
-        if (_loadingUi) return;
-        var dark = !string.Equals(_settings.UiTheme, "dark", StringComparison.OrdinalIgnoreCase);
-        ThemeSwitch.IsOn = dark;
-        ApplyTheme(dark ? "dark" : "light");
-    }
-
-    private void OnThemeSwitchToggled(object sender, RoutedEventArgs e)
-    {
-        if (_loadingUi) return;
-        ApplyTheme(ThemeSwitch.IsOn ? "dark" : "light");
-    }
-
-    private void ApplyTheme(string theme)
-    {
-        _settings.UiTheme = theme;
+        _settings.UiTheme = string.Equals(_settings.UiTheme, "dark", StringComparison.OrdinalIgnoreCase)
+            ? "light"
+            : "dark";
+        PersistMainSettings();
         UpdateThemeButtonGlyph();
-        if (AppServices.Current.MainWindow is MainWindow win)
-            win.ApplyUiTheme(theme);
-        PersistSettings();
+        if (_services.MainWindow is MainWindow win)
+            win.ApplyUiTheme(_settings.UiTheme);
+        _services.ApplyToolWindowThemes(_settings.UiTheme);
     }
 
     private void UpdateThemeButtonGlyph()
     {
         var dark = string.Equals(_settings.UiTheme, "dark", StringComparison.OrdinalIgnoreCase);
-        _themeSunIcon ??= new FontIcon { Glyph = "\uE706", FontSize = 16, FontFamily = FluentIcons }; // WeatherSunny
-        _themeMoonIcon ??= new FontIcon { Glyph = "\uE708", FontSize = 16, FontFamily = FluentIcons }; // WeatherMoon
-        ThemeButton.Content = dark ? _themeSunIcon : _themeMoonIcon;
+        ThemeButton.Content = new FontIcon
+        {
+            FontFamily = FluentIcons,
+            FontSize = 15,
+            Glyph = dark ? GlyphSun : GlyphMoon,
+        };
         ToolTipService.SetToolTip(ThemeButton, dark ? "切换到浅色主题" : "切换到深色主题");
     }
 
-    private void OnSettingsToggle(object sender, RoutedEventArgs e)
+    private void OnWordCaptureToggle(object sender, RoutedEventArgs e)
     {
-        var open = SettingsButton.IsChecked == true;
-        SettingsScroller.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        if (AppServices.Current.MainWindow is MainWindow win)
-            win.SetContentHeight(open);
+        var on = WordCaptureButton.IsChecked == true;
+        _settings = _services.Store.Update(s => s.WordCaptureEnabled = on);
+        _services.ApplyWordCapture(on);
+        ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
+        SetStatus(on ? "划词取词已开启" : "划词取词已关闭");
     }
 
-    private void OnAutostartToggled(object sender, RoutedEventArgs e) => PersistSettings();
-    private void OnCompareOverlayToggled(object sender, RoutedEventArgs e) => PersistSettings();
-    private void OnHotkeyCommit(object sender, RoutedEventArgs e) => PersistSettings();
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
+        => _services.ShowSettingsWindow();
 
-    private void OnAutoUpdateToggled(object sender, RoutedEventArgs e) => PersistSettings();
+    private void OnWordbookClick(object sender, RoutedEventArgs e) => _services.ShowWordbookWindow();
+    private void OnHistoryClick(object sender, RoutedEventArgs e) => _services.ShowHistoryWindow();
 
-    private void ApplyUpdateOutcome(UpdateCheckOutcome outcome)
+    private async void OnSaveWordClick(object sender, RoutedEventArgs e)
     {
-        UpdateStatusText.Text = outcome.Kind == UpdateCheckKind.UpdateAvailable
-            ? $"发现新版本 v{outcome.RemoteVersion}（当前 v{outcome.CurrentVersion}）"
-            : outcome.Message + $"（v{outcome.CurrentVersion}）";
-        ApplyUpdateButton.Visibility = outcome.Kind == UpdateCheckKind.UpdateAvailable
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        if (_syncingFavorite) return;
 
-        if (outcome.Kind == UpdateCheckKind.UpdateAvailable && !string.IsNullOrWhiteSpace(outcome.Notes))
+        var word = InputBox.Text?.Trim() ?? "";
+        var translation = OutputBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(word))
         {
-            UpdateNotesText.Text = "更新说明：\n" + outcome.Notes;
-            UpdateNotesText.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            UpdateNotesText.Text = "";
-            UpdateNotesText.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private async Task AutoCheckUpdatesAsync()
-    {
-        var outcome = await _services.Updates.CheckAsync();
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            ApplyUpdateOutcome(outcome);
-            if (outcome.Kind == UpdateCheckKind.UpdateAvailable)
-                _services.ReportStatus($"发现新版本 v{outcome.RemoteVersion}");
-        });
-    }
-
-    private async void OnCheckUpdateClick(object sender, RoutedEventArgs e)
-    {
-        CheckUpdateButton.IsEnabled = false;
-        ApplyUpdateButton.IsEnabled = false;
-        UpdateStatusText.Text = "正在检查更新…";
-        UpdateNotesText.Visibility = Visibility.Collapsed;
-        try
-        {
-            var outcome = await _services.Updates.CheckAsync();
-            ApplyUpdateOutcome(outcome);
-            StatusText.Text = outcome.Kind is UpdateCheckKind.UpdateAvailable or UpdateCheckKind.Failed
-                ? outcome.Message.Split('\n')[0]
-                : "";
-
-            // One-click: if update found, download + restart immediately (DeskBox-style).
-            if (outcome.Kind == UpdateCheckKind.UpdateAvailable)
-                await DownloadAndRestartAsync();
-        }
-        finally
-        {
-            CheckUpdateButton.IsEnabled = true;
-            ApplyUpdateButton.IsEnabled = true;
-        }
-    }
-
-    private async void OnApplyUpdateClick(object sender, RoutedEventArgs e)
-        => await DownloadAndRestartAsync();
-
-    private async Task DownloadAndRestartAsync()
-    {
-        CheckUpdateButton.IsEnabled = false;
-        ApplyUpdateButton.IsEnabled = false;
-        UpdateStatusText.Text = "正在下载更新…";
-        StatusText.Text = "正在下载更新…";
-        var progress = new Progress<int>(p =>
-        {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                UpdateStatusText.Text = $"正在下载更新… {p}%";
-                StatusText.Text = $"正在下载更新… {p}%";
-            });
-        });
-
-        var result = await _services.Updates.DownloadAndApplyAsync(progress);
-        // ApplyUpdatesAndRestart exits the process on success; only failures reach here.
-        UpdateStatusText.Text = result.Message;
-        StatusText.Text = result.Message;
-        CheckUpdateButton.IsEnabled = true;
-        ApplyUpdateButton.IsEnabled = true;
-    }
-
-    private async void OnCaptureClick(object sender, RoutedEventArgs e)
-    {
-        await _services.BeginCaptureAsync(CaptureMode.Translate);
-    }
-
-    private void ApplyCaptureResult(CaptureSessionResult result)
-    {
-        if (!string.IsNullOrWhiteSpace(result.CopiedText))
-        {
-            InputBox.Text = result.CopiedText;
+            ApplyFavoriteUi(false);
+            SetStatus("先输入或截屏得到原文再收藏");
             return;
         }
 
-        var pairs = result.Translation?.Pairs;
-        if (pairs is null || pairs.Count == 0) return;
-        InputBox.Text = string.Join("\n", pairs.Select(p => p.Source).Where(s => !string.IsNullOrWhiteSpace(s)));
-        OutputBox.Text = string.Join("\n", pairs.Select(p => p.Target).Where(s => !string.IsNullOrWhiteSpace(s)));
+        try
+        {
+            if (SaveWordButton.IsChecked == true)
+            {
+                await _services.SaveWordAsync(word, translation, _phonetic, _dictLookup);
+                if ((InputBox.Text ?? "").Trim() == word)
+                {
+                    var saved = _services.Wordbook.Contains(word);
+                    ApplyFavoriteUi(saved);
+                    if (saved) SetStatus("已加入生词本");
+                }
+            }
+            else
+            {
+                _services.Wordbook.RemoveByWord(word);
+                ApplyFavoriteUi(false);
+                SetStatus("已移出生词本");
+            }
+            if (SaveWordButton.IsChecked != true) _services.NotifyWordbookChanged();
+        }
+        catch (Exception ex)
+        {
+            ApplyFavoriteUi(_services.Wordbook.Contains(word));
+            SetStatus("收藏失败: " + ex.Message);
+        }
+    }
+
+    private void SyncFavoriteButton()
+    {
+        var word = InputBox.Text?.Trim() ?? "";
+        var on = !string.IsNullOrEmpty(word) && _services.Wordbook.Contains(word);
+        ApplyFavoriteUi(on);
+    }
+
+    private void ApplyFavoriteUi(bool on)
+    {
+        _syncingFavorite = true;
+        SaveWordButton.IsChecked = on;
+        SaveWordIcon.Glyph = on ? GlyphStarFill : GlyphStar;
+        ToolTipService.SetToolTip(SaveWordButton, on ? "已收藏 · 再点取消" : "加入生词本");
+        _syncingFavorite = false;
+    }
+
+    private async void OnCaptureClick(object sender, RoutedEventArgs e)
+        => await _services.BeginCaptureAsync(CaptureMode.Translate);
+
+    private void ApplyCaptureResult(CaptureSessionResult result)
+    {
+        // Only「送入主窗」reaches here; cancel / overlay-browse / OCR-copy are filtered upstream.
+        if (!result.ApplyToMain) return;
+
+        // Invalidate in-flight typed translates so they cannot overwrite OCR output.
+        var seq = ++_translateSeq;
+        _phoneticSeq++;
+        _debounce?.Stop();
+
+        var source = result.CopiedText?.Trim() ?? "";
+        var target = "";
+        if (result.Translation?.Pairs is { Count: > 0 } pairs)
+        {
+            if (string.IsNullOrWhiteSpace(source))
+            {
+                source = string.Join("\n", pairs
+                    .Select(p => p.Source)
+                    .Where(s => !string.IsNullOrWhiteSpace(s)));
+            }
+            target = string.Join("\n", pairs
+                .Select(p => p.Target)
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        }
+
+        SetSidePinyin(InputPinyinText, "");
+        SetSidePinyin(OutputPinyinText, "");
+
+        _suppressInputTranslate = true;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(source))
+            {
+                InputBox.Text = source;
+                InputBox.Focus(FocusState.Programmatic);
+                _ = RefreshDictAsync(source.Trim(), seq);
+            }
+            else
+            {
+                ClearDict();
+            }
+
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                OutputBox.Text = target;
+                SetStatus("截屏翻译完成 · 有道 OCR");
+            }
+
+            if (AppServices.Current.MainWindow is MainWindow main)
+            {
+                main.SnapToContent();
+                DispatcherQueue.TryEnqueue(() => main.SnapToContent());
+            }
+        }
+        finally
+        {
+            _suppressInputTranslate = false;
+        }
     }
 
     private async void OnTtsClick(object sender, RoutedEventArgs e)
     {
-        var text = InputBox.Text?.Trim() ?? "";
+        if (sender is not Button button) return;
+        var forOutput = Equals(button.Tag, "output");
+        var text = (forOutput ? OutputBox.Text : InputBox.Text)?.Trim() ?? "";
         if (string.IsNullOrEmpty(text)) return;
 
         if (_ttsPlaying)
         {
-            _mediaPlayer.Pause();
-            _mediaPlayer.Source = null;
-            _ttsPlaying = false;
-            TtsButton.Content = "🔊";
-            return;
+            var same = ReferenceEquals(_ttsActiveButton, button);
+            StopTts();
+            if (same) return;
         }
 
         try
         {
-            var lang = LangValue(FromLangBox);
-            if (lang == "auto") lang = "zh-CHS";
-            var bcp47 = TtsLangMap.GetValueOrDefault(lang, lang);
-            var voice = SpeechSynthesizer.AllVoices
-                .FirstOrDefault(v => v.Language.StartsWith(bcp47.Split('-')[0], StringComparison.OrdinalIgnoreCase))
-                ?? SpeechSynthesizer.DefaultVoice;
-            _synth.Voice = voice;
-            var stream = await _synth.SynthesizeTextToStreamAsync(text);
-            _mediaPlayer.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
-            _mediaPlayer.Play();
+            var uiLang = forOutput ? LangValue(ToLangBox) : LangValue(FromLangBox);
+            await _tts.PlayAsync(text, TtsVoiceLang.ResolveLocale(uiLang, text));
             _ttsPlaying = true;
-            TtsButton.Content = "⏹";
+            _ttsActiveButton = button;
+            ApplyTtsIcon(InputTtsButton, playing: false);
+            ApplyTtsIcon(OutputTtsButton, playing: false);
+            ApplyTtsIcon(button, playing: true);
         }
         catch (Exception ex)
         {
-            StatusText.Text = "朗读失败: " + ex.Message;
-            _ttsPlaying = false;
-            TtsButton.Content = "🔊";
+            SetStatus("朗读失败: " + ex.Message);
+            ResetTtsButtons();
         }
+    }
+
+    private void StopTts()
+    {
+        _tts.Stop();
+        ResetTtsButtons();
+    }
+
+    private void ResetTtsButtons()
+    {
+        _ttsPlaying = false;
+        _ttsActiveButton = null;
+        ApplyTtsIcon(InputTtsButton, playing: false);
+        ApplyTtsIcon(OutputTtsButton, playing: false);
+    }
+
+    private static void ApplyTtsIcon(Button button, bool playing)
+    {
+        button.Content = new FontIcon
+        {
+            FontFamily = FluentIcons,
+            FontSize = 16,
+            Glyph = playing ? GlyphStop : GlyphVolume,
+        };
     }
 
     private void OnInputChanged(object sender, TextChangedEventArgs e)
     {
+        _dictLookup = null;
+        _phonetic = "";
+        SyncFavoriteButton();
+        if (_suppressInputTranslate) return;
+        _translateSeq++;
+        _phoneticSeq++;
         _debounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _debounce.Tick -= DebounceTick;
         _debounce.Tick += DebounceTick;
@@ -508,32 +534,443 @@ public sealed partial class MainPage : Page
     private void DebounceTick(object? sender, object e)
     {
         _debounce?.Stop();
-        _ = TranslateNowAsync();
+        _ = TranslateNowAsync(force: false);
     }
 
-    private async Task TranslateNowAsync()
+    private void OnClearInputClick(object sender, RoutedEventArgs e)
     {
+        InputBox.Text = "";
+        OutputBox.Text = "";
+        ClearDict();
+        SetSidePinyin(InputPinyinText, "");
+        SetSidePinyin(OutputPinyinText, "");
+        ClearStatus();
+        SyncFavoriteButton();
+        InputBox.Focus(FocusState.Programmatic);
+        if (AppServices.Current.MainWindow is MainWindow win)
+            win.SnapToContent();
+    }
+
+    private void OnRefreshTranslateClick(object sender, RoutedEventArgs e)
+        => _ = TranslateNowAsync(force: true);
+
+    private async void OnCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string tag }) return;
+        var text = (tag == "output" ? OutputBox.Text : InputBox.Text)?.Trim() ?? "";
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            SetStatus(tag == "output" ? "已复制译文" : "已复制原文");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("复制失败: " + ex.Message);
+        }
+    }
+
+    private async Task TranslateNowAsync(bool force = false)
+    {
+        _translateCts?.Cancel();
+        var seq = ++_translateSeq;
         var text = InputBox.Text?.Trim() ?? "";
         if (string.IsNullOrEmpty(text))
         {
             OutputBox.Text = "";
+            ClearDict();
+            SetSidePinyin(OutputPinyinText, "");
+            ClearStatus();
             return;
         }
 
-        var seq = ++_translateSeq;
+        using var request = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        _translateCts = request;
+        _ = RefreshDictAsync(text, seq);
+        var engine = EngineLabel(_settings.TextTranslateEngine);
         try
         {
-            PersistSettings();
-            var result = await _services.Translator.TranslateAsync(
-                text, LangValue(FromLangBox), LangValue(ToLangBox), _settings);
+            PersistMainSettings();
+            var settings = _services.Store.LoadSettings();
+            _settings = settings;
+            SetStatus(force ? $"重新翻译中 · {engine}" : $"翻译中 · {engine}");
+            var sw = Stopwatch.StartNew();
+            var result = await _services.TranslateTextAsync(
+                text, LangValue(FromLangBox), LangValue(ToLangBox), settings, request.Token, bypassCache: force);
+            sw.Stop();
             if (seq != _translateSeq) return;
             OutputBox.Text = result.TranslatedText;
-            StatusText.Text = "";
+            _services.RecordHistory(text, result.TranslatedText);
+
+            var pinyin = result.Transliteration?.Trim() ?? "";
+            if (string.IsNullOrEmpty(pinyin) && LooksChinese(result.TranslatedText))
+            {
+                try
+                {
+                    var dict = await _services.Dict.LookupAsync(result.TranslatedText, _settings);
+                    if (seq != _translateSeq) return;
+                    pinyin = dict?.Phonetic?.Trim() ?? "";
+                }
+                catch { /* optional */ }
+            }
+
+            if (seq != _translateSeq) return;
+            ApplyOutputPinyin(result.TranslatedText, pinyin);
+            ClearStatus();
+            if (AppServices.Current.MainWindow is MainWindow win)
+                win.SnapToContent();
+        }
+        catch (OperationCanceledException)
+        {
+            if (seq == _translateSeq) SetStatus("翻译超时，请点击重新翻译重试");
         }
         catch (Exception ex)
         {
             if (seq != _translateSeq) return;
-            StatusText.Text = "翻译失败: " + ex.Message;
+            SetStatus("翻译失败: " + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_translateCts, request)) _translateCts = null;
         }
     }
+
+    private async Task RefreshDictAsync(string text, int translateSeq)
+    {
+        var seq = ++_phoneticSeq;
+        try
+        {
+            var hit = await _services.Dict.LookupAsync(text, _settings);
+            if (seq != _phoneticSeq || translateSeq != _translateSeq) return;
+            ApplyDict(hit);
+        }
+        catch
+        {
+            if (seq != _phoneticSeq || translateSeq != _translateSeq) return;
+            ClearDict();
+        }
+    }
+
+    private void ClearDict()
+    {
+        _dictLookup = null;
+        _phonetic = "";
+        DictPhoneticText.Text = "";
+        DictPhoneticText.Visibility = Visibility.Collapsed;
+        SetSidePinyin(InputPinyinText, "");
+        DictSenseList.Children.Clear();
+        _dictRows.Clear();
+        _dictExpanded = false;
+        DictExpandButton.Visibility = Visibility.Collapsed;
+        DictSenseList.Visibility = Visibility.Collapsed;
+        DictPanel.Visibility = Visibility.Collapsed;
+        if (AppServices.Current.MainWindow is MainWindow win)
+            win.SnapToContent();
+    }
+
+    private void ApplyDict(DictLookup? hit)
+    {
+        if (hit is null)
+        {
+            ClearDict();
+            return;
+        }
+
+        _dictLookup = hit;
+        _phonetic = hit.Phonetic ?? "";
+        var input = InputBox.Text?.Trim() ?? "";
+        var inputIsHan = LooksChinese(input);
+
+        // Chinese pinyin under the source pane (短词 ≤8 字); English IPA stays in the dict strip.
+        if (inputIsHan && !string.IsNullOrWhiteSpace(_phonetic) && ShouldShowSidePinyin(input))
+        {
+            DictPhoneticText.Visibility = Visibility.Collapsed;
+            SetSidePinyin(InputPinyinText, _phonetic);
+        }
+        else
+        {
+            SetSidePinyin(InputPinyinText, "");
+            // 长中文不再旁注拼音，字典条也不重复挂整段拼音。
+            if (inputIsHan && !ShouldShowSidePinyin(input))
+            {
+                DictPhoneticText.Text = "";
+                DictPhoneticText.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                DictPhoneticText.Text = _phonetic;
+                DictPhoneticText.Visibility = string.IsNullOrWhiteSpace(_phonetic)
+                    ? Visibility.Collapsed
+                    : Visibility.Visible;
+            }
+        }
+
+        // 有道同款：词性 + 词头/多义；网络释义并入列表，避免只剩一颗「rainbow」芯片。
+        var senses = hit.Senses
+            .Select(s => new DictSenseRow
+            {
+                Pos = string.IsNullOrWhiteSpace(s.Pos) ? "" : s.Pos,
+                Meaning = s.Meaning,
+            })
+            .ToList();
+        var extra = hit.Alternatives.Where(alt => !hit.Senses.Any(s =>
+            s.Meaning.Contains(alt, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (extra.Count > 0)
+        {
+            senses.Add(new DictSenseRow { Pos = "网络", Meaning = string.Join(" / ", extra) });
+        }
+
+        _dictRows = senses;
+        _dictExpanded = false;
+        ShowDictRows();
+        DictSenseList.Visibility = senses.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        DictPanel.Visibility = senses.Count > 0
+            || (!inputIsHan && !string.IsNullOrWhiteSpace(_phonetic))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        if (AppServices.Current.MainWindow is MainWindow win)
+        {
+            win.SnapToContent();
+            // One deferred pass after arrange so LaidOutContentHeight second-shrink can run.
+            DispatcherQueue.TryEnqueue(() => win.SnapToContent());
+        }
+    }
+
+    private void ShowDictRows()
+    {
+        PopulateDictSenses(_dictExpanded ? _dictRows : _dictRows.Take(3).ToList());
+        DictExpandButton.Visibility = _dictRows.Count > 3 ? Visibility.Visible : Visibility.Collapsed;
+        DictExpandButton.Content = _dictExpanded ? "收起释义" : "展开全部释义";
+    }
+
+    private void OnExpandDict(object sender, RoutedEventArgs e)
+    {
+        _dictExpanded = !_dictExpanded;
+        ShowDictRows();
+        if (AppServices.Current.MainWindow is MainWindow win) win.SnapToContent();
+    }
+
+    private void PopulateDictSenses(IReadOnlyList<DictSenseRow> senses)
+    {
+        DictSenseList.Children.Clear();
+        Brush? accent = null;
+        if (Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var brushObj))
+            accent = brushObj as Brush;
+        else if (Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out brushObj))
+            accent = brushObj as Brush;
+
+        foreach (var s in senses)
+        {
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var pos = new TextBlock
+            {
+                MinWidth = 36,
+                FontSize = 13,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Text = s.Pos ?? "",
+            };
+            if (accent is not null)
+                pos.Foreground = accent;
+            var meaning = new TextBlock
+            {
+                FontSize = 14,
+                Opacity = 0.9,
+                Text = s.Meaning ?? "",
+                TextWrapping = TextWrapping.Wrap,
+            };
+            Grid.SetColumn(meaning, 1);
+            row.Children.Add(pos);
+            row.Children.Add(meaning);
+            DictSenseList.Children.Add(row);
+        }
+    }
+
+    private void ApplyOutputPinyin(string translated, string transliteration)
+    {
+        if (!string.IsNullOrWhiteSpace(transliteration)
+            && LooksChinese(translated)
+            && ShouldShowSidePinyin(translated))
+        {
+            SetSidePinyin(OutputPinyinText, transliteration.Trim());
+            return;
+        }
+
+        SetSidePinyin(OutputPinyinText, "");
+    }
+
+    private static void SetSidePinyin(TextBlock box, string value)
+    {
+        box.Text = value ?? "";
+        box.Visibility = string.IsNullOrWhiteSpace(box.Text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>主窗旁注拼音只给短词；超过 8 个汉字不显示。</summary>
+    private const int MaxSidePinyinHanChars = 8;
+
+    private static bool ShouldShowSidePinyin(string? hanText)
+        => TextScript.CountCjk(hanText) is > 0 and <= MaxSidePinyinHanChars;
+
+    private static bool LooksChinese(string? text) => TextScript.LooksChinese(text); // used for pinyin UI hints
+
+    /// <summary>Laid-out content height after the last arrange (excludes title bar).</summary>
+    internal double LaidOutContentHeight => LayoutRoot?.ActualHeight ?? 0;
+
+    // Dict sense row: FontSize 14 + Margin 0,2 top/bottom ≈ 22dip. Do NOT trust ItemsControl.DesiredSize.
+    internal const double DictSenseRowHeightDip = 22;
+
+    /// <summary>
+    /// Intrinsic page height for SnapToContent.
+    /// Fit TextBox/dict heights, pin TextBox.MaxHeight so WinUI cannot inflate DesiredSize,
+    /// then measure LayoutRoot. Keep enough height for the full content.
+    /// </summary>
+    internal double MeasureTightContentHeight(double pageWidthDip)
+    {
+        FitPanesForSnap(pageWidthDip);
+        FitDictListHeight();
+
+        var root = LayoutRoot;
+        if (root is null) return 0;
+
+        var analytical = MeasureAnalyticalContentHeight(pageWidthDip);
+
+        var inMax = InputBox.MaxHeight;
+        var outMax = OutputBox.MaxHeight;
+        InputBox.MaxHeight = InputBox.Height;
+        OutputBox.MaxHeight = OutputBox.Height;
+        try
+        {
+            root.InvalidateMeasure();
+            root.Measure(new Windows.Foundation.Size(pageWidthDip, double.PositiveInfinity));
+            var measured = root.DesiredSize.Height;
+            // WinUI can report an inflated DesiredSize for a TextBox before arrange.
+            // Accept the measured height only when it is close to the content estimate.
+            if (measured > 40 && measured <= analytical + 24)
+                return Math.Max(measured, analytical);
+            return analytical > 40 ? analytical : measured;
+        }
+        finally
+        {
+            InputBox.MaxHeight = inMax > 0 && !double.IsInfinity(inMax) ? inMax : 160;
+            OutputBox.MaxHeight = outMax > 0 && !double.IsInfinity(outMax) ? outMax : 160;
+        }
+    }
+
+    private double MeasureAnalyticalContentHeight(double pageWidthDip)
+    {
+        var root = LayoutRoot;
+        const double sectionSpacing = 10; // Margins on visible sections in MainPage.xaml.
+        var innerW = Math.Max(1, pageWidthDip - root.Padding.Left - root.Padding.Right);
+        double h = root.Padding.Top + root.Padding.Bottom;
+
+        if (root.Children[0] is FrameworkElement toolbar && toolbar.Visibility == Visibility.Visible)
+        {
+            toolbar.InvalidateMeasure();
+            toolbar.Measure(new Windows.Foundation.Size(innerW, double.PositiveInfinity));
+            h += toolbar.DesiredSize.Height;
+        }
+
+        h += sectionSpacing + MeasurePaneRowHeight(innerW);
+
+        if (DictPanel.Visibility == Visibility.Visible)
+            h += sectionSpacing + MeasureDictPanelHeight(innerW);
+
+        if (StatusText.Visibility == Visibility.Visible)
+        {
+            StatusText.InvalidateMeasure();
+            StatusText.Measure(new Windows.Foundation.Size(innerW, double.PositiveInfinity));
+            h += sectionSpacing + StatusText.DesiredSize.Height;
+        }
+
+        return h;
+    }
+
+    /// <summary>
+    /// Set TextBox Height from a TextBlock probe. Both panes share one height (twin cards).
+    /// </summary>
+    internal void FitPanesForSnap(double pageWidthDip)
+    {
+        var colW = Math.Max(80, (pageWidthDip - LayoutRoot.Padding.Left - LayoutRoot.Padding.Right - 10) / 2);
+        var wrap = Math.Max(60, colW - 28);
+        const double maxH = 160;
+        // Short text hugs content; floor only keeps a tap-friendly empty pane.
+        double PinyinHeight(TextBlock pinyin)
+        {
+            if (pinyin.Visibility != Visibility.Visible) return 0;
+            pinyin.Measure(new Windows.Foundation.Size(wrap, double.PositiveInfinity));
+            return pinyin.DesiredSize.Height + 2;
+        }
+        var inputPinyin = PinyinHeight(InputPinyinText);
+        var outputPinyin = PinyinHeight(OutputPinyinText);
+        var inputH = ProbePaneTextHeight(InputBox, wrap, maxH, inputPinyin > 0 ? 24 : 80);
+        var outputH = ProbePaneTextHeight(OutputBox, wrap, maxH, outputPinyin > 0 ? 24 : 80);
+        var shared = Math.Max(80, Math.Max(inputH + inputPinyin, outputH + outputPinyin));
+        InputContentArea.MinHeight = shared;
+        OutputContentArea.MinHeight = shared;
+        InputBox.Height = inputPinyin > 0 ? inputH : shared;
+        OutputBox.Height = outputPinyin > 0 ? outputH : shared;
+    }
+
+    private void FitDictListHeight()
+    {
+        // StackPanel hugs children — never set a fake Height (that left empty card space).
+        DictSenseList.ClearValue(HeightProperty);
+    }
+
+    private double MeasurePaneRowHeight(double innerW)
+        // Both cards share a content height and a bottom-aligned action row.
+        => Math.Max(InputContentArea.MinHeight, OutputContentArea.MinHeight) + 2 + 10 + 6 + 4 + 32;
+
+    private double MeasureDictPanelHeight(double innerW)
+    {
+        // Border 1×2 + Padding 10,10,10,8
+        const double border = 2;
+        const double padY = 18;
+        const double stackSpacing = 6;
+        DictHeader.InvalidateMeasure();
+        DictHeader.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+        double h = border + padY + Math.Max(18, DictHeader.DesiredSize.Height);
+
+        if (DictSenseList.Visibility == Visibility.Visible && DictSenseList.Children.Count > 0)
+        {
+            DictSenseList.InvalidateMeasure();
+            DictSenseList.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+            h += stackSpacing + Math.Max(
+                DictSenseList.Children.Count * DictSenseRowHeightDip,
+                DictSenseList.DesiredSize.Height);
+        }
+
+        if (DictExpandButton.Visibility == Visibility.Visible)
+        {
+            DictExpandButton.Measure(new Windows.Foundation.Size(innerW - 20, double.PositiveInfinity));
+            h += stackSpacing + DictExpandButton.DesiredSize.Height;
+        }
+        return h;
+    }
+
+    private static double ProbePaneTextHeight(
+        TextBox box, double wrapWidthDip, double maxHeight, double floor)
+    {
+        var minH = Math.Max(floor, box.MinHeight > 0 ? box.MinHeight : floor);
+        var text = box.Text ?? "";
+        if (string.IsNullOrEmpty(text))
+            return minH;
+
+        var probe = new TextBlock
+        {
+            Text = text,
+            FontSize = box.FontSize > 0 ? box.FontSize : 15,
+            FontFamily = box.FontFamily,
+            TextWrapping = TextWrapping.Wrap,
+            Width = wrapWidthDip,
+        };
+        probe.Measure(new Windows.Foundation.Size(wrapWidthDip, double.PositiveInfinity));
+        return Math.Clamp(Math.Ceiling(probe.DesiredSize.Height + 6), minH, maxHeight);
+    }
+
 }

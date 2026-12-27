@@ -10,7 +10,12 @@ namespace Glance.App;
 
 public sealed class AppServices
 {
-    public const string SilentStartArg = "--minimized";
+    public const string SilentStartArg = LaunchArgs.Minimized;
+    public const string ShowStartArg = LaunchArgs.Show;
+
+    public static bool ShouldStartMinimized(IEnumerable<string> args, bool startInTray = false)
+        => LaunchArgs.ShouldStartMinimized(args, startInTray);
+
     private const int HotkeyIdTranslate = 0x4701;
     private const int HotkeyIdCopy = 0x4702;
     private const int HotkeyIdPopup = 0x4703;
@@ -18,9 +23,15 @@ public sealed class AppServices
     public static AppServices Current { get; private set; } = null!;
 
     public ConfigStore Store { get; } = new();
+    public WordbookStore Wordbook { get; }
+    public TranslationHistoryStore History { get; }
     public YoudaoClient Youdao { get; } = new();
-    public TextTranslator Translator { get; } = new();
+    public YoudaoDictClient Dict { get; } = new();
     public CaptureService Capture { get; }
+    private readonly BingTranslateClient _bingTranslate = new();
+    private readonly LlmTranslateClient _llmTranslate = new();
+    public OfflineTranslateClient Offline { get; } = new();
+    private readonly TranslationCache<TextTranslationResult> _textCache = new();
     public AppUpdateService Updates { get; }
 
     public MainWindow? MainWindow { get; set; }
@@ -31,16 +42,73 @@ public sealed class AppServices
     public void ReportStatus(string message)
         => MainWindow?.DispatcherQueue.TryEnqueue(() => StatusChanged?.Invoke(message));
 
+    private WordbookWindow? _wordbookWindow;
+    private HistoryWindow? _historyWindow;
+    private WordCaptureWindow? _wordCaptureWindow;
+    private WordCaptureIconHost? _wordCaptureIcon;
+    private readonly WordCaptureService _wordCapture = new();
+    private readonly WinKeyBlockService _winKeyBlock = new();
     private readonly HotkeyWindow _hotkeys = new();
     private TrayIconHost? _tray;
     private Mutex? _singleInstance;
     private EventWaitHandle? _activateEvent;
     private volatile bool _activateStop;
+    private volatile bool _pendingActivate;
+    private string? _prefetchWord;
+    private Task<DictLookup?>? _prefetchTask;
+    private CancellationTokenSource? _prefetchCts;
+    private int _wordLookupVersion;
+
+    public event Action<bool>? WordCaptureChanged;
+    /// <summary>Fired after生词本 add/remove so MainPage / 划词 star stay in sync.</summary>
+    public event Action? WordbookChanged;
+
+    public void NotifyWordbookChanged()
+    {
+        try { WordbookChanged?.Invoke(); } catch { /* ignore */ }
+        RefreshWordbookWindow();
+    }
+
+    public async Task SaveWordAsync(string word, string translation, string? phonetic, DictLookup? lookup)
+    {
+        var entry = Wordbook.Upsert(word, translation, phonetic, lookup);
+        NotifyWordbookChanged();
+        if (lookup is null && await EnrichWordAsync(entry))
+            NotifyWordbookChanged();
+    }
+
+    public async Task<bool> EnrichWordAsync(WordbookEntry entry, CancellationToken ct = default)
+    {
+        try
+        {
+            var lookup = await Dict.LookupAsync(entry.Word, Store.LoadSettings(), ct);
+            if (lookup is null || (lookup.Senses.Count == 0 && lookup.Alternatives.Count == 0)) return false;
+            return Wordbook.UpdateLookup(entry.Id, lookup);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("Wordbook lookup: " + ex.Message);
+            return false;
+        }
+    }
+    // Debug builds use a separate mutex so `dotnet run` / local exe does not
+    // hand focus to the installed Velopack app under %LocalAppData%\Glance.
+#if DEBUG
+    private const string ActivateEventName = @"Local\Glance.WinUI.Activate.Debug";
+    private const string SingleInstanceMutexName = @"Local\Glance.WinUI.SingleInstance.Debug";
+#else
     private const string ActivateEventName = @"Local\Glance.WinUI.Activate";
+    private const string SingleInstanceMutexName = @"Local\Glance.WinUI.SingleInstance";
+#endif
 
     public AppServices()
     {
-        Capture = new CaptureService(Youdao, Store);
+        Wordbook = new WordbookStore(Store.BaseDir);
+        History = new TranslationHistoryStore(Store.BaseDir);
+        Capture = new CaptureService(Youdao, Store, _bingTranslate, _llmTranslate);
+        Capture.TranslationCompleted += response => RecordHistory(
+            string.Join("\n", response.Pairs.Select(p => p.Source)),
+            string.Join("\n", response.Pairs.Select(p => p.Target)));
         var localUpdate = Environment.GetEnvironmentVariable("GLANCE_UPDATE_SOURCE");
         Updates = new AppUpdateService(localUpdate);
         Current = this;
@@ -48,7 +116,7 @@ public sealed class AppServices
 
     public bool TryTakeSingleInstance()
     {
-        _singleInstance = new Mutex(true, @"Local\Glance.WinUI.SingleInstance", out var created);
+        _singleInstance = new Mutex(true, SingleInstanceMutexName, out var created);
         if (!created) return false;
 
         _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateEventName);
@@ -75,8 +143,15 @@ public sealed class AppServices
     {
         while (!_activateStop && _activateEvent is not null)
         {
-            if (_activateEvent.WaitOne(400))
-                MainWindow?.DispatcherQueue.TryEnqueue(ShowMainWindow);
+            var signaled = _activateEvent.WaitOne(400);
+            if (!signaled && !_pendingActivate) continue;
+            if (MainWindow is null)
+            {
+                _pendingActivate = true;
+                continue;
+            }
+            _pendingActivate = false;
+            MainWindow.DispatcherQueue.TryEnqueue(ShowMainWindow);
         }
     }
 
@@ -94,25 +169,46 @@ public sealed class AppServices
     public void InitializeShell(MainWindow window, bool startMinimized)
     {
         MainWindow = window;
-        Store.Ensure();
+        if (_pendingActivate)
+        {
+            _pendingActivate = false;
+            ShowMainWindow();
+        }
         var settings = Store.LoadSettings();
+        Updates.SetAutomaticUpdates(settings.AutoCheckUpdates);
         ApplyPin(settings.PinOnTop);
         ApplyAutostart(settings.Autostart);
-        ReregisterHotkeys(settings);
+        _ = TryReregisterHotkeys(settings, out _);
+        ApplyWordCapture(settings.WordCaptureEnabled, settings.WordCaptureMode);
+        ApplyWinKeyBlock(settings.DisableWinKey);
+        _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
+        _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
+        _wordCapture.PointerDown += OnWordCapturePointerDown;
 
-        _tray = new TrayIconHost(
-            show: ShowMainWindow,
-            quit: Quit,
-            capture: () => _ = BeginCaptureAsync(CaptureMode.Translate));
+        try
+        {
+            _tray = new TrayIconHost(
+                show: ShowMainWindow,
+                quit: Quit,
+                capture: () => _ = BeginCaptureAsync(CaptureMode.Translate));
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine("Tray initialization failed: " + ex);
+        }
 
         window.Closed += (_, _) =>
         {
             // Close-to-tray handled in MainWindow; this is final exit.
             _hotkeys.UnregisterAll();
+            _wordCapture.Dispose();
+            _winKeyBlock.Dispose();
+            _wordCaptureIcon?.Dispose();
+            _wordCaptureIcon = null;
             _tray?.Dispose();
         };
 
-        if (startMinimized)
+        if (startMinimized && EnsureTrayAvailable())
         {
             HideMainWindow();
         }
@@ -120,15 +216,54 @@ public sealed class AppServices
         {
             ShowMainWindow();
         }
+
+#if DEBUG
+        // GLANCE_DEBUG_LOOKUP=word → open划词图标+面板，方便本机自测拖拽/图标.
+        var debugLookup = Environment.GetEnvironmentVariable("GLANCE_DEBUG_LOOKUP");
+        if (!string.IsNullOrWhiteSpace(debugLookup))
+        {
+            var word = debugLookup.Trim();
+            var log = Path.Combine(Path.GetTempPath(), "glance-debug-lookup.txt");
+            try { File.WriteAllText(log, "env=" + word + "\n"); } catch { /* ignore */ }
+            var t = window.DispatcherQueue.CreateTimer();
+            t.Interval = TimeSpan.FromMilliseconds(800);
+            t.IsRepeating = false;
+            t.Tick += (_, _) =>
+            {
+                try
+                {
+                    _wordCaptureIcon ??= new WordCaptureIconHost(window.DispatcherQueue);
+                    _wordCaptureIcon.ShowFor(word, 420, 220, OpenWordCaptureLookup);
+                    OpenWordCaptureLookup(word, 480, 280);
+                    try { File.AppendAllText(log, "opened ok\n"); } catch { /* ignore */ }
+                }
+                catch (Exception ex)
+                {
+                    try { File.AppendAllText(log, ex.ToString()); } catch { /* ignore */ }
+                }
+            };
+            t.Start();
+        }
+#endif
     }
 
     public void ShowMainWindow()
     {
         if (MainWindow is null) return;
         var hwnd = WindowNative.GetWindowHandle(MainWindow);
-        ShowWindow(hwnd, 9); // SW_RESTORE
+        // Uncloak before show so the first painted frame is visible.
+        SetWindowCloaked(hwnd, false);
+        try { MainWindow.AppWindow.Show(); } catch { /* older path */ }
+        // SW_SHOW (not SW_RESTORE): Restore re-applies a previous tall size and undoes our compact snap.
+        ShowWindow(hwnd, 5); // SW_SHOW
         SetForegroundWindow(hwnd);
         MainWindow.Activate();
+        // Snap after show so layout/DPI are real; enqueue once more after the first frame.
+        if (MainWindow is MainWindow main)
+        {
+            main.SnapToContent(forceCompactWidth: true);
+            main.DispatcherQueue.TryEnqueue(() => main.SnapToContent(forceCompactWidth: true));
+        }
         MainWindowShown = true;
     }
 
@@ -136,8 +271,21 @@ public sealed class AppServices
     {
         if (MainWindow is null) return;
         var hwnd = WindowNative.GetWindowHandle(MainWindow);
+        // Cloak removes the HWND from DWM composition immediately (Mica can
+        // otherwise linger in CopyFromScreen for a frame or two after SW_HIDE).
+        SetWindowCloaked(hwnd, true);
+        try { MainWindow.AppWindow.Hide(); } catch { /* older path */ }
         ShowWindow(hwnd, 0); // SW_HIDE
         MainWindowShown = false;
+    }
+
+    private bool EnsureTrayAvailable() => _tray?.TryEnsureAdded() == true;
+
+    public bool TryHideToTray()
+    {
+        if (!EnsureTrayAvailable()) return false;
+        HideMainWindow();
+        return true;
     }
 
     public void ToggleMainWindow()
@@ -164,8 +312,174 @@ public sealed class AppServices
         AutostartHelper.Apply(enabled, exe);
     }
 
-    public void ReregisterHotkeys(TranslatorSettings settings)
+    public void ApplyWinKeyBlock(bool enabled)
+        => _winKeyBlock.SetEnabled(enabled);
+
+    public void ApplyWordCapture(bool enabled, WordCaptureMode? mode = null)
     {
+        if (mode is { } m)
+            _wordCapture.SetMode(m);
+        else
+            _wordCapture.SetMode(Store.LoadSettings().WordCaptureMode);
+        _wordCapture.SetEnabled(enabled);
+        WordCaptureChanged?.Invoke(enabled);
+    }
+
+    public void DismissWordCapture()
+    {
+        Interlocked.Increment(ref _wordLookupVersion);
+        MainWindow?.DispatcherQueue.TryEnqueue(() =>
+        {
+            _wordCaptureIcon?.HideQuiet();
+            _wordCaptureWindow?.HideQuiet();
+        });
+    }
+
+    private async Task<string?> OcrDragRegionAsync(int x0, int y0, int x1, int y1)
+    {
+        try
+        {
+            var png = MonitorCapture.CaptureRegionPng(x0, y0, x1, y1);
+            var settings = Store.LoadSettings();
+            var (from, to) = LangResolve.ResolveForImage(settings.FromLang, settings.ToLang);
+            var resp = await Youdao.TranslateImageAsync(
+                png, "word.png", "image/png",
+                from, to, settings);
+            var parts = resp.Pairs
+                .Select(p => (p.Source ?? "").Trim())
+                .Where(s => s.Length > 0);
+            var text = string.Join(" ", parts);
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnWordSelectionCaptured(string text, int screenX, int screenY)
+    {
+        MainWindow?.DispatcherQueue.TryEnqueue(() =>
+        {
+            var mode = Store.LoadSettings().WordCaptureMode;
+            _wordCaptureWindow?.HideQuiet();
+
+            // Auto / DoubleCtrl（触发后）直接出释义；Icon 模式先出 chip。
+            if (mode is WordCaptureMode.Auto or WordCaptureMode.DoubleCtrl)
+            {
+                _wordCaptureIcon?.HideQuiet();
+                StartPrefetch(text);
+                OpenWordCaptureLookup(text, screenX, screenY);
+                return;
+            }
+
+            _wordCaptureIcon ??= new WordCaptureIconHost(
+                MainWindow?.DispatcherQueue ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
+            _wordCaptureIcon.ShowFor(text, screenX, screenY, OpenWordCaptureLookup, StartPrefetch);
+        });
+    }
+
+    private void StartPrefetch(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0) return;
+        if (string.Equals(_prefetchWord, text, StringComparison.Ordinal)
+            && _prefetchTask is { IsCompleted: false })
+            return;
+
+        _prefetchCts?.Cancel();
+        _prefetchCts = new CancellationTokenSource();
+        var cts = _prefetchCts;
+        _prefetchWord = text;
+        _prefetchTask = Dict.LookupAsync(text, Store.LoadSettings(), cts.Token);
+    }
+
+    private async void OpenWordCaptureLookup(string text, int screenX, int screenY)
+    {
+        var version = Interlocked.Increment(ref _wordLookupVersion);
+        _wordCaptureIcon?.HideQuiet();
+        DictLookup? hit = null;
+        var word = text.Trim();
+        var task = string.Equals(_prefetchWord, word, StringComparison.Ordinal) ? _prefetchTask : null;
+        if (task is not null)
+        {
+            try { hit = await task.ConfigureAwait(false); }
+            catch { /* live lookup in the window */ }
+        }
+
+        void Show()
+        {
+            if (version != Volatile.Read(ref _wordLookupVersion)) return;
+            if (_wordCaptureWindow is null)
+            {
+                _wordCaptureWindow = new WordCaptureWindow();
+                ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
+            }
+            _wordCaptureWindow.ShowLookup(text, screenX, screenY, hit);
+        }
+
+        var dq = MainWindow?.DispatcherQueue;
+        if (dq is null || dq.HasThreadAccess) Show();
+        else dq.TryEnqueue(Show);
+    }
+
+    private void OnWordCapturePointerDown(int screenX, int screenY)
+    {
+        Interlocked.Increment(ref _wordLookupVersion);
+        // Terminal OCR popups often never get focus, so Deactivated never fires.
+        MainWindow?.DispatcherQueue.TryEnqueue(() =>
+        {
+            _wordCaptureIcon?.DismissIfOutside(screenX, screenY);
+            _wordCaptureWindow?.DismissIfOutside(screenX, screenY);
+        });
+    }
+
+    public void SuspendHotkeys() => _hotkeys.UnregisterAll();
+
+    public async Task<TextTranslationResult> TranslateTextAsync(
+        string text, string from, string to, TranslatorSettings settings, CancellationToken ct = default, bool bypassCache = false)
+    {
+        // 有道英汉互译：自动检测时中文↔英文互为对方，免手动切换。
+        (from, to) = LangResolve.Resolve(from, to, text);
+        var key = TranslationCache<TextTranslationResult>.Key($"text:{from}:{to}", System.Text.Encoding.UTF8.GetBytes(text), settings);
+        ct.ThrowIfCancellationRequested();
+        if (!bypassCache && _textCache.TryGet(key, out var cached)) return cached;
+        TextTranslationResult result;
+        if (settings.TextTranslateEngine == TextTranslateEngine.Offline)
+        {
+            result = await Offline.TranslateAsync(text, from, to, settings, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            try
+            {
+                result = await (settings.TextTranslateEngine == TextTranslateEngine.Llm
+                    ? _llmTranslate.TranslateAsync(text, from, to, settings, ct)
+                    : _bingTranslate.TranslateAsync(text, from, to, settings, ct)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException
+                && Offline.Pack.IsInstalled() && OfflineTranslateClient.CanTranslate(text, from, to))
+            {
+                result = await Offline.TranslateAsync(text, from, to, settings, ct).ConfigureAwait(false);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(result.TranslatedText)) _textCache.Put(key, result);
+        return result;
+    }
+
+    public void RecordHistory(string source, string target)
+    {
+        try
+        {
+            if (Store.LoadSettings().SaveTranslationHistory) History.Add(source, target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Debug.WriteLine(ex); }
+    }
+
+    /// <returns>false if any chord failed to register; <paramref name="failed"/> lists labels.</returns>
+    public bool TryReregisterHotkeys(TranslatorSettings settings, out List<string> failed)
+    {
+        failed = [];
         _hotkeys.UnregisterAll();
         _hotkeys.EnsureCreated();
         _hotkeys.OnHotkey = id =>
@@ -178,24 +492,25 @@ public sealed class AppServices
             });
         };
 
-        var failed = new List<string>();
-        if (!string.IsNullOrWhiteSpace(settings.Hotkey))
+        (int id, string label, Func<string?> get, Action<string> set)[] slots =
+        [
+            (HotkeyIdTranslate, "截屏翻译", () => settings.Hotkey, v => settings.Hotkey = v),
+            (HotkeyIdCopy, "OCR 复制", () => settings.CopyHotkey, v => settings.CopyHotkey = v),
+            (HotkeyIdPopup, "弹出主窗", () => settings.PopupShortcut, v => settings.PopupShortcut = v),
+        ];
+        foreach (var (id, label, get, set) in slots)
         {
-            if (!HotkeyParser.TryParse(settings.Hotkey, out var t) || !_hotkeys.Register(HotkeyIdTranslate, t))
-                failed.Add("截屏翻译");
-        }
-        if (!string.IsNullOrWhiteSpace(settings.CopyHotkey))
-        {
-            if (!HotkeyParser.TryParse(settings.CopyHotkey, out var c) || !_hotkeys.Register(HotkeyIdCopy, c))
-                failed.Add("OCR 复制");
-        }
-        if (!string.IsNullOrWhiteSpace(settings.PopupShortcut))
-        {
-            if (!HotkeyParser.TryParse(settings.PopupShortcut, out var p) || !_hotkeys.Register(HotkeyIdPopup, p))
-                failed.Add("弹出主窗");
+            var current = get();
+            if (string.IsNullOrWhiteSpace(current)) continue;
+            var raw = HotkeyParser.Canonicalize(current) ?? current;
+            if (!HotkeyParser.TryParse(raw, out var chord) || !_hotkeys.Register(id, chord))
+                failed.Add($"{label}({raw})");
+            else
+                set(raw);
         }
         if (failed.Count > 0)
-            ReportStatus("热键注册失败: " + string.Join("、", failed));
+            ReportStatus("热键注册失败: " + string.Join("、", failed) + "（可能被其他软件占用）");
+        return failed.Count == 0;
     }
 
     public async Task<CaptureSessionResult> BeginCaptureAsync(CaptureMode mode)
@@ -206,8 +521,15 @@ public sealed class AppServices
             return new CaptureSessionResult { Cancelled = true };
         }
 
+        // Drop hotkey-recording so RegisterHotKey is armed again after capture.
+        CancelTransientUi();
+        DismissWordCapture();
+
         ReportStatus(mode == CaptureMode.CopyText ? "识别中…" : "截屏翻译中…");
         var wasShown = MainWindowShown;
+        // 默认不抢回主窗：看完 overlay 译文应回到原页面。
+        // 点复制/送入主窗则始终弹出主窗填入结果。
+        var showMainAfter = false;
         var pinned = false;
         try
         {
@@ -215,17 +537,34 @@ public sealed class AppServices
         }
         catch { /* ignore */ }
 
+        // Drop AlwaysOnTop before hide so a pinned window cannot race above the overlay.
+        if (pinned) ApplyPin(false);
         HideMainWindow();
+        await WaitUntilMainWindowGoneAsync();
         try
         {
             var result = await Capture.RunAsync(mode);
-            if (!string.IsNullOrWhiteSpace(result.CopiedText))
-                ReportStatus("已复制识别原文");
-            else if (result.Translation is not null)
-                ReportStatus("截屏翻译完成");
+            if (result.ClipboardOnly)
+            {
+                ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
+                    ? "未识别到文字"
+                    : "已复制识别文字");
+            }
+            else if (result.ApplyToMain)
+            {
+                showMainAfter = true;
+                ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
+                    ? "已送入主窗口（未识别到原文）"
+                    : "已送入主窗口（可点朗读）");
+            }
             else if (result.Cancelled)
                 ReportStatus("");
-            MainWindow?.DispatcherQueue.TryEnqueue(() => CaptureCompleted?.Invoke(result));
+            else if (result.Translation is not null)
+                ReportStatus("截屏翻译完成");
+
+            // Only push capture into MainPage when the user asked to apply it.
+            if (result.ApplyToMain)
+                MainWindow?.DispatcherQueue.TryEnqueue(() => CaptureCompleted?.Invoke(result));
             return result;
         }
         catch (Exception ex)
@@ -236,27 +575,130 @@ public sealed class AppServices
         }
         finally
         {
-            if (wasShown)
-            {
+            if (showMainAfter || (wasShown && !EnsureTrayAvailable()))
                 ShowMainWindow();
-                ApplyPin(pinned);
-            }
+            // Restore pin even when the window stayed hidden (hotkey-only capture).
+            if (pinned)
+                ApplyPin(true);
         }
+    }
+
+    public void CancelTransientUi()
+    {
+        if (MainWindow is MainWindow main)
+            main.CancelSettingsTransientUi();
+    }
+
+    public void ShowSettingsWindow()
+    {
+        if (MainWindow is not MainWindow main) return;
+        ShowMainWindow();
+        main.NavigateSettings();
+    }
+
+    public void CloseSettingsPage()
+    {
+        if (MainWindow is not MainWindow main) return;
+        if (!main.IsSettingsOpen) return;
+        main.NavigateHome();
+    }
+
+    public void ShowWordbookWindow()
+    {
+        if (_wordbookWindow is null)
+        {
+            _wordbookWindow = new WordbookWindow();
+            _wordbookWindow.Closed += (_, _) => _wordbookWindow = null;
+            ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
+        }
+        _wordbookWindow.Refresh();
+        ToolWindow.Activate(_wordbookWindow);
+    }
+
+    public void RefreshWordbookWindow() => _wordbookWindow?.Refresh();
+
+    public void ShowHistoryWindow()
+    {
+        if (_historyWindow is null)
+        {
+            _historyWindow = new HistoryWindow();
+            _historyWindow.Closed += (_, _) => _historyWindow = null;
+            ApplyToolWindowThemes(Store.LoadSettings().UiTheme);
+        }
+        _historyWindow.Refresh();
+        ToolWindow.Activate(_historyWindow);
+    }
+
+    public void ApplyToolWindowThemes(string? theme)
+    {
+        ToolWindow.ApplyTheme(_wordbookWindow, theme);
+        ToolWindow.ApplyTheme(_historyWindow, theme);
+        ToolWindow.ApplyTheme(_wordCaptureWindow, theme);
     }
 
     public void Quit()
     {
         _hotkeys.UnregisterAll();
+        _wordCapture.Dispose();
+        _winKeyBlock.Dispose();
+        _wordCaptureIcon?.Dispose();
+        _wordCaptureIcon = null;
         _tray?.Dispose();
         ReleaseSingleInstance();
+        CancelTransientUi();
+        try { _wordbookWindow?.Close(); } catch { /* ignore */ }
+        try { _wordCaptureWindow?.Close(); } catch { /* ignore */ }
         if (MainWindow is MainWindow win)
             win.AllowClose();
+        try
+        {
+            if (Store.LoadSettings().AutoCheckUpdates) Updates.ApplyOnExitIfReady();
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        Updates.SetAutomaticUpdates(false);
         Application.Current.Exit();
     }
+
+    /// <summary>
+    /// Wait until the main HWND is no longer visible, then give DWM a short
+    /// settle so Mica composition is gone before CopyFromScreen.
+    /// </summary>
+    private async Task WaitUntilMainWindowGoneAsync()
+    {
+        if (MainWindow is null) return;
+        var hwnd = WindowNative.GetWindowHandle(MainWindow);
+        var deadline = Environment.TickCount64 + 200;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (!IsWindowVisible(hwnd) && !MainWindow.AppWindow.IsVisible)
+            {
+                // Brief DWM settle so Mica/light chrome is gone before CopyFromScreen
+                // (otherwise the grab sometimes contains a white flash of the main window).
+                await Task.Delay(32);
+                return;
+            }
+            await Task.Delay(16);
+        }
+    }
+
+    private static void SetWindowCloaked(IntPtr hwnd, bool cloak)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var value = cloak ? 1 : 0;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaCloak, ref value, sizeof(int));
+    }
+
+    private const int DwmwaCloak = 13;
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }

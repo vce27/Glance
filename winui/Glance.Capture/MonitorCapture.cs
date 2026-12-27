@@ -1,64 +1,21 @@
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace Glance.Capture;
 
-public sealed class MonitorInfo
-{
-    public IntPtr Handle { get; init; }
-    public int X { get; init; }
-    public int Y { get; init; }
-    public int Width { get; init; }
-    public int Height { get; init; }
-    public double ScaleFactor { get; init; } = 1.0;
-}
-
 public sealed class MonitorSnapshot
 {
-    public required MonitorInfo Monitor { get; init; }
+    public required Rectangle Bounds { get; init; }
     public required Bitmap Bitmap { get; init; }
 }
 
 public static class MonitorCapture
 {
-    public static MonitorInfo FindCursorMonitor()
-    {
-        if (!GetCursorPos(out var pt))
-            throw new InvalidOperationException("GetCursorPos failed");
+    public static Rectangle FindCursorMonitor()
+        => Screen.FromPoint(Cursor.Position).Bounds;
 
-        MonitorInfo? found = null;
-        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
-            (hMonitor, _, _, _) =>
-            {
-                var info = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-                if (!GetMonitorInfo(hMonitor, ref info))
-                    return true;
-
-                var r = info.rcMonitor;
-                if (pt.X >= r.Left && pt.X < r.Right && pt.Y >= r.Top && pt.Y < r.Bottom)
-                {
-                    var dpi = GetDpi(hMonitor);
-                    found = new MonitorInfo
-                    {
-                        Handle = hMonitor,
-                        X = r.Left,
-                        Y = r.Top,
-                        Width = r.Right - r.Left,
-                        Height = r.Bottom - r.Top,
-                        ScaleFactor = dpi / 96.0,
-                    };
-                    return false;
-                }
-                return true;
-            }, IntPtr.Zero);
-
-        if (found is null)
-            throw new InvalidOperationException($"No monitor at cursor ({pt.X},{pt.Y})");
-        return found;
-    }
-
-    public static MonitorSnapshot CaptureMonitor(MonitorInfo monitor)
+    public static MonitorSnapshot CaptureMonitor(Rectangle monitor)
     {
         var bmp = new Bitmap(monitor.Width, monitor.Height, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
@@ -68,7 +25,7 @@ public static class MonitorCapture
 
         return new MonitorSnapshot
         {
-            Monitor = monitor,
+            Bounds = monitor,
             Bitmap = bmp,
         };
     }
@@ -85,55 +42,39 @@ public static class MonitorCapture
         return ms.ToArray();
     }
 
-    private static uint GetDpi(IntPtr hMonitor)
+    /// <summary>Grab a screen rectangle (screen coords) as PNG — used for terminal 划词 OCR.</summary>
+    public static byte[] CaptureRegionPng(int x0, int y0, int x1, int y1, int pad = 6)
     {
-        try
+        var left = Math.Min(x0, x1) - pad;
+        var top = Math.Min(y0, y1) - pad;
+        var right = Math.Max(x0, x1) + pad;
+        var bottom = Math.Max(y0, y1) + pad;
+        // Single-line selections are often flat — ensure a readable band for OCR.
+        if (bottom - top < 28)
         {
-            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out var dpiX, out _) == 0)
-                return dpiX;
+            var mid = (top + bottom) / 2;
+            top = mid - 14;
+            bottom = mid + 14;
         }
-        catch
+        if (right - left < 24) right = left + 24;
+
+        var w = Math.Max(1, right - left);
+        var h = Math.Max(1, bottom - top);
+        using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
         {
-            // older OS
+            g.Clear(Color.Black);
+            var requested = new Rectangle(left, top, w, h);
+            foreach (var screen in Screen.AllScreens)
+            {
+                var part = Rectangle.Intersect(requested, screen.Bounds);
+                if (part.Width <= 0 || part.Height <= 0) continue;
+                g.CopyFromScreen(part.Location, new Point(part.X - left, part.Y - top), part.Size,
+                    CopyPixelOperation.SourceCopy);
+            }
         }
-        return 96;
-    }
-
-    private const int MDT_EFFECTIVE_DPI = 0;
-
-    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr lprc, IntPtr dwData);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out POINT lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
-
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
-
-    [DllImport("shcore.dll")]
-    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct POINT
-    {
-        public int X;
-        public int Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct RECT
-    {
-        public int Left, Top, Right, Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-    private struct MONITORINFO
-    {
-        public uint cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
+        using var ms = new MemoryStream();
+        bmp.Save(ms, ImageFormat.Png);
+        return ms.ToArray();
     }
 }

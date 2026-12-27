@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Glance.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Xunit.SkippableFact" Version="1.5.61" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Glance.Core\Glance.Core.csproj" />
+    <ProjectReference Include="..\Glance.Capture\Glance.Capture.csproj" />
+  </ItemGroup>
+
+  <!-- Source-contract tests read these files from output to freeze safety rules. -->
+  <ItemGroup>
+    <None Include="..\Glance.App\WordCaptureService.cs" Link="Fixtures\WordCaptureService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\AppServices.cs" Link="Fixtures\AppServices.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\AppUpdateService.cs" Link="Fixtures\AppUpdateService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\MultiThreadFileDownloader.cs" Link="Fixtures\MultiThreadFileDownloader.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Capture\CaptureOverlayForm.cs" Link="Fixtures\CaptureOverlayForm.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Capture\LayoutImageHeuristics.cs" Link="Fixtures\LayoutImageHeuristics.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Core\YoudaoClient.cs" Link="Fixtures\YoudaoClient.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.Capture\CaptureService.cs" Link="Fixtures\CaptureService.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\MainPage.xaml.cs" Link="Fixtures\MainPage.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\MainWindow.xaml.cs" Link="Fixtures\MainWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\WordCaptureWindow.xaml.cs" Link="Fixtures\WordCaptureWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\WordbookWindow.xaml.cs" Link="Fixtures\WordbookWindow.xaml.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Glance.App\TtsPlayer.cs" Link="Fixtures\TtsPlayer.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures\youdao-ce-caihong.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
