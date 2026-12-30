@@ -19,7 +19,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.BackRequested += (_, _) => NavigateHome();
         try { AppWindow.SetIcon(AppIconLoader.IconPath); } catch { /* optional */ }
 
-        SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
+        SystemBackdrop = new NeutralMicaBackdrop();
 
         RootFrame.Navigate(typeof(MainPage));
         ToolWindow.ApplyCaptionColors(this, ElementTheme.Light);

@@ -14,7 +14,7 @@ internal static class ToolWindow
     {
         window.Title = title;
         window.ExtendsContentIntoTitleBar = true;
-        window.SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
+        window.SystemBackdrop = new NeutralMicaBackdrop();
         try { window.AppWindow.SetIcon(AppIconLoader.IconPath); } catch { /* optional */ }
 
         if (window.Content is FrameworkElement root)
