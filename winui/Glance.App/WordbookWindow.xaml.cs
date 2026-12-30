@@ -90,9 +90,9 @@ public sealed partial class WordbookWindow : Window
         {
             await _tts.PlayAsync(word, TtsVoiceLang.ResolveLocale("auto", word));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            AppServices.Current.ReportStatus("朗读失败: " + ex.Message);
+            AppServices.Current.ReportStatus("朗读失败，请检查网络或音频设备后重试。", isTransient: true);
         }
     }
 
@@ -103,6 +103,6 @@ public sealed partial class WordbookWindow : Window
         catch (IOException ex) { AppServices.Current.ReportStatus(ex.Message); return; }
         Refresh();
         AppServices.Current.NotifyWordbookChanged();
-        AppServices.Current.ReportStatus("已从生词本删除");
+        AppServices.Current.ReportStatus("已从生词本删除", isTransient: true);
     }
 }

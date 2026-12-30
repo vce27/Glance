@@ -113,7 +113,8 @@ public sealed partial class MainPage : Page
 
     }
 
-    private void OnStatusChanged(string message) => DispatcherQueue.TryEnqueue(() => SetStatus(message));
+    private void OnStatusChanged(string message, bool isTransient)
+        => DispatcherQueue.TryEnqueue(() => SetStatus(message, isTransient));
     private void OnCaptureCompleted(CaptureSessionResult result) => DispatcherQueue.TryEnqueue(() => ApplyCaptureResult(result));
     private void OnWordbookChanged() => DispatcherQueue.TryEnqueue(SyncFavoriteButton);
     private void OnWordCaptureChanged(bool on) => DispatcherQueue.TryEnqueue(() =>
@@ -136,7 +137,8 @@ public sealed partial class MainPage : Page
         _tts.Dispose();
     }
 
-    private void SetStatus(string? message, bool autoClear = false)
+    /// <summary>状态栏显示一条消息。isTransient=true 时 2.2 秒后自动清除（成功提示类）。</summary>
+    private void SetStatus(string? message, bool isTransient = false)
     {
         _statusClear?.Stop();
         if (string.IsNullOrWhiteSpace(message))
@@ -150,17 +152,7 @@ public sealed partial class MainPage : Page
         if (AppServices.Current.MainWindow is MainWindow win)
             win.SnapToContent();
 
-        // Transient success toasts auto-hide; "翻译中…" stays until ClearStatus.
-        var transient = autoClear
-            || message.StartsWith("已", StringComparison.Ordinal)
-            || message.Contains("已开启", StringComparison.Ordinal)
-            || message.Contains("已关闭", StringComparison.Ordinal)
-            || message.Contains("已复制", StringComparison.Ordinal)
-            || message.Contains("已加入", StringComparison.Ordinal)
-            || message.Contains("已移出", StringComparison.Ordinal)
-            || message.Contains("已送入", StringComparison.Ordinal)
-            || message.Contains("截屏翻译完成", StringComparison.Ordinal);
-        if (!transient) return;
+        if (!isTransient) return;
 
         _statusClear ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         _statusClear.Tick -= StatusClearTick;
@@ -253,6 +245,12 @@ public sealed partial class MainPage : Page
         var to = LangValue(ToLangBox);
         if (to == "auto") to = "zh-CHS";
 
+        // 交换前先保存原文快照：译文还没回来或为空时，不能让原文被交换掉。
+        var originalInput = InputBox.Text ?? "";
+        var originalOutput = OutputBox.Text ?? "";
+        var originalInputPinyin = InputPinyinText.Text ?? "";
+        var originalOutputPinyin = OutputPinyinText.Text ?? "";
+
         // 有道同款：源语保持「自动检测」，只翻转偏好目标（中↔英），避免每次丢掉 auto。
         if (from == "auto")
         {
@@ -268,9 +266,17 @@ public sealed partial class MainPage : Page
         }
 
         _suppressInputTranslate = true;
-        (InputBox.Text, OutputBox.Text) = (OutputBox.Text, InputBox.Text);
+        if (!string.IsNullOrWhiteSpace(originalOutput))
+        {
+            (InputBox.Text, OutputBox.Text) = (originalOutput, originalInput);
+            (InputPinyinText.Text, OutputPinyinText.Text) = (originalOutputPinyin, originalInputPinyin);
+        }
+        else
+        {
+            // 没有译文可换：保留原文，只让方向变化触发重新翻译。
+            OutputBox.Text = "";
+        }
         _suppressInputTranslate = false;
-        (InputPinyinText.Text, OutputPinyinText.Text) = (OutputPinyinText.Text, InputPinyinText.Text);
         InputPinyinText.Visibility = string.IsNullOrWhiteSpace(InputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
         OutputPinyinText.Visibility = string.IsNullOrWhiteSpace(OutputPinyinText.Text) ? Visibility.Collapsed : Visibility.Visible;
         PersistMainSettings();
@@ -332,7 +338,7 @@ public sealed partial class MainPage : Page
         _settings = _services.Store.Update(s => s.WordCaptureEnabled = on);
         _services.ApplyWordCapture(on);
         ToolTipService.SetToolTip(WordCaptureButton, on ? "划词取词：开" : "划词取词：关");
-        SetStatus(on ? "划词取词已开启" : "划词取词已关闭");
+        SetStatus(on ? "划词取词已开启" : "划词取词已关闭", isTransient: true);
     }
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
@@ -363,14 +369,14 @@ public sealed partial class MainPage : Page
                 {
                     var saved = _services.Wordbook.Contains(word);
                     ApplyFavoriteUi(saved);
-                    if (saved) SetStatus("已加入生词本");
+                    if (saved) SetStatus("已加入生词本", isTransient: true);
                 }
             }
             else
             {
                 _services.Wordbook.RemoveByWord(word);
                 ApplyFavoriteUi(false);
-                SetStatus("已移出生词本");
+                SetStatus("已移出生词本", isTransient: true);
             }
             if (SaveWordButton.IsChecked != true) _services.NotifyWordbookChanged();
         }
@@ -445,7 +451,7 @@ public sealed partial class MainPage : Page
             if (!string.IsNullOrWhiteSpace(target))
             {
                 OutputBox.Text = target;
-                SetStatus("截屏翻译完成 · 有道 OCR");
+                SetStatus("截屏翻译完成 · 有道 OCR", isTransient: true);
             }
 
             if (AppServices.Current.MainWindow is MainWindow main)
@@ -553,7 +559,7 @@ public sealed partial class MainPage : Page
     private void OnRefreshTranslateClick(object sender, RoutedEventArgs e)
         => _ = TranslateNowAsync(force: true);
 
-    private async void OnCopyClick(object sender, RoutedEventArgs e)
+    private void OnCopyClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string tag }) return;
         var text = (tag == "output" ? OutputBox.Text : InputBox.Text)?.Trim() ?? "";
@@ -563,7 +569,7 @@ public sealed partial class MainPage : Page
             var package = new DataPackage();
             package.SetText(text);
             Clipboard.SetContent(package);
-            SetStatus(tag == "output" ? "已复制译文" : "已复制原文");
+            SetStatus(tag == "output" ? "已复制译文" : "已复制原文", isTransient: true);
         }
         catch (Exception ex)
         {
@@ -591,7 +597,6 @@ public sealed partial class MainPage : Page
         var engine = EngineLabel(_settings.TextTranslateEngine);
         try
         {
-            PersistMainSettings();
             var settings = _services.Store.LoadSettings();
             _settings = settings;
             SetStatus(force ? $"重新翻译中 · {engine}" : $"翻译中 · {engine}");

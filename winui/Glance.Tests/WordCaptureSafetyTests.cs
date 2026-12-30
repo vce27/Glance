@@ -131,6 +131,24 @@ public class WordCaptureSafetyTests
         });
     }
 
+    [Fact]
+    public void Word_card_actions_use_large_visible_buttons()
+    {
+        var xaml = TestSource.Fixture("WordCaptureWindow.xaml");
+        // Previous 26px buttons + 0.55 opacity 10-12px glyphs were nearly invisible on the card.
+        Assert.Contains("WordCardIconButtonStyle", xaml, StringComparison.Ordinal);
+        Assert.Contains("WordCardFavoriteButtonStyle", xaml, StringComparison.Ordinal);
+        Assert.Contains("<Setter Property=\"Width\" Value=\"36\" />", xaml, StringComparison.Ordinal);
+        Assert.Contains("<Setter Property=\"Height\" Value=\"36\" />", xaml, StringComparison.Ordinal);
+        Assert.Contains("Opacity=\"0.9\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("GlancePaneActionButtonStyle", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("GlanceFavoriteToggleStyle", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Width=\"26\" Height=\"26\"", xaml, StringComparison.Ordinal);
+
+        var cs = TestSource.Fixture("WordCaptureWindow.xaml.cs");
+        Assert.DoesNotContain("PinButton.Opacity = _pinned ? 1 : 0.75", cs, StringComparison.Ordinal);
+    }
+
     private static bool ProbeClipboardWritable()
     {
         var ok = false;

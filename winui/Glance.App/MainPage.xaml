@@ -22,7 +22,7 @@
         </Grid.RowDefinitions>
 
         <!-- Toolbar -->
-        <Grid ColumnSpacing="4">
+        <Grid ColumnSpacing="2">
             <Grid.ColumnDefinitions>
                 <!-- Auto 语言框，避免和 spacer 抢 * 导致「自动检」截断 -->
                 <ColumnDefinition Width="Auto" />
@@ -35,7 +35,7 @@
             <ComboBox
                 x:Name="FromLangBox"
                 Grid.Column="0"
-                Width="100"
+                Width="112"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
             <Button
@@ -58,14 +58,14 @@
             <ComboBox
                 x:Name="ToLangBox"
                 Grid.Column="2"
-                Width="100"
+                Width="112"
                 VerticalAlignment="Center"
                 SelectionChanged="OnLangChanged" />
 
             <StackPanel
                 Grid.Column="4"
                 Orientation="Horizontal"
-                Spacing="2"
+                Spacing="0"
                 VerticalAlignment="Center">
                 <ToggleButton
                     x:Name="WordCaptureButton"
@@ -311,7 +311,7 @@
             Margin="0,10,0,0"
             FontSize="11"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-            TextWrapping="NoWrap"
+            TextWrapping="Wrap"
             Visibility="Collapsed" />
     </Grid>
 </Page>

@@ -135,6 +135,16 @@ public class CaptureSafetyTests
     }
 
     [Fact]
+    public void Capture_uses_youdao_layout_image_instead_of_polishing_it()
+    {
+        var body = TestSource.MethodBody(TestSource.Fixture("CaptureService.cs"), "TranslationResponse TranslateWhilePumping");
+        var imageGuard = body.IndexOf("overlay.HasUsableLayoutImage", StringComparison.Ordinal);
+        var polish = body.IndexOf("PolishWhilePumping", StringComparison.Ordinal);
+        Assert.True(imageGuard >= 0, "TranslateWhilePumping must check overlay.HasUsableLayoutImage");
+        Assert.True(polish > imageGuard, "usable layout image must short-circuit Bing/LLM polish");
+    }
+
+    [Fact]
     public void AppServices_wires_shared_bing_llm_into_capture()
     {
         var body = TestSource.MethodBody(TestSource.Fixture("AppServices.cs"), "public AppServices()");

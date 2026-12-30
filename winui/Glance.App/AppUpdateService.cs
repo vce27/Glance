@@ -15,6 +15,8 @@ public sealed class AppUpdateService
     public const string LatestSetupUrl = LatestDownloadBaseUrl + "Glance-win-Setup.exe";
     public const string LatestReleasePageUrl = GitHubRepoUrl + "/releases/latest";
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>Velopack source timeout is in minutes; keep release-feed probes short (12 s).</summary>
+    private const double SourceTimeoutMinutes = 0.2;
 
     private readonly UpdateManager _mgr;
     private readonly object _gate = new();
@@ -24,6 +26,8 @@ public sealed class AppUpdateService
     private bool _downloading;
     private int _downloadProgress;
     private string? _downloadError;
+    /// <summary>Completed when the in-flight download (guarded by <see cref="_downloading"/>) finishes.</summary>
+    private TaskCompletionSource? _downloadDone;
     private readonly SemaphoreSlim _checkGate = new(1, 1);
     private CancellationTokenSource? _automatic;
     private VelopackAsset? _prepared;
@@ -36,7 +40,7 @@ public sealed class AppUpdateService
             ? new SimpleFileSource(new DirectoryInfo(localSourceOverride))
             // SimpleWebSource hits releases.win.json under latest/download (mirrored).
             // GithubSource would first call api.github.com and hang for minutes in CN.
-            : new SimpleWebSource(LatestDownloadBaseUrl, downloader, timeout: 0.5);
+            : new SimpleWebSource(LatestDownloadBaseUrl, downloader, timeout: SourceTimeoutMinutes);
         _mgr = new UpdateManager(source);
         if (_mgr.IsInstalled && _mgr.UpdatePendingRestart is { } prepared)
         {
@@ -113,7 +117,7 @@ public sealed class AppUpdateService
                 UpdateCheckKind.NotInstalled,
                 CurrentVersionDisplay,
                 null,
-                "当前为开发/便携构建，需通过安装包运行才支持自动更新");
+                "当前为构建版（本地编译，非安装版），不支持自动更新；需通过安装包运行才可使用");
         }
 
         try
@@ -125,6 +129,9 @@ public sealed class AppUpdateService
                 .ConfigureAwait(false);
             if (completed != checkTask)
             {
+                // The abandoned check keeps running in the background — observe its fault
+                // so a late failure never surfaces as an unobserved task exception.
+                _ = checkTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 ct.ThrowIfCancellationRequested();
                 return LastCheck = new UpdateCheckOutcome(
                     UpdateCheckKind.Failed,
@@ -180,7 +187,7 @@ public sealed class AppUpdateService
                 UpdateCheckKind.Failed,
                 CurrentVersionDisplay,
                 null,
-                "检查更新失败: " + ex.Message);
+                "检查更新失败：" + FriendlyUpdateError(ex, isCheck: true));
         }
     }
 
@@ -232,6 +239,7 @@ public sealed class AppUpdateService
     {
         UpdateInfo? info;
         int seq;
+        TaskCompletionSource done;
         lock (_gate)
         {
             info = _pending;
@@ -240,6 +248,8 @@ public sealed class AppUpdateService
             _downloadProgress = 0;
             _downloadError = null;
             seq = ++_downloadSeq;
+            done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _downloadDone = done;
         }
         RaiseStateChanged();
 
@@ -278,11 +288,43 @@ public sealed class AppUpdateService
                     if (seq != _downloadSeq) return;
                     _downloading = false;
                     _downloadReady = false;
-                    _downloadError = ct.IsCancellationRequested ? null : ex.Message;
+                    _downloadError = ct.IsCancellationRequested ? null : FriendlyUpdateError(ex, isCheck: false);
                 }
                 RaiseStateChanged();
             }
+            finally
+            {
+                done.TrySetResult();
+            }
         });
+    }
+
+    /// <summary>Wait until no download is in flight (background preload or another caller's).</summary>
+    private async Task WaitForDownloadAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            Task? wait;
+            lock (_gate)
+            {
+                if (!_downloading) return;
+                wait = _downloadDone?.Task;
+            }
+            if (wait is null) return;
+            try
+            {
+                await wait.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("update download wait: " + ex);
+                return;
+            }
+        }
     }
 
     /// <summary>Install already-downloaded update (or download then install).</summary>
@@ -293,8 +335,13 @@ public sealed class AppUpdateService
         if (!_mgr.IsInstalled)
             return new UpdateApplyOutcome(false, "当前构建不支持自动更新");
 
+        var ownsDownload = false;
+        var seq = 0;
         try
         {
+            // A background preload may already be running — wait for it rather than racing a second download.
+            await WaitForDownloadAsync(ct).ConfigureAwait(false);
+
             VelopackAsset? prepared;
             lock (_gate) prepared = _prepared;
             if (prepared is not null)
@@ -302,42 +349,77 @@ public sealed class AppUpdateService
                 _mgr.ApplyUpdatesAndRestart(prepared);
                 return new UpdateApplyOutcome(true, "正在安装更新并重启…");
             }
-            var info = _pending ?? await _mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+
+            UpdateInfo? info;
+            lock (_gate) info = _pending;
             if (info is null)
-                return new UpdateApplyOutcome(false, "当前已是最新版本");
-
-            _pending = info;
-
-            bool ready;
-            lock (_gate) ready = _downloadReady;
-            if (!ready)
             {
-                lock (_gate)
+                info = await _mgr.CheckForUpdatesAsync().ConfigureAwait(false);
+                if (info is null)
+                    return new UpdateApplyOutcome(false, "当前已是最新版本");
+                lock (_gate) _pending = info;
+            }
+
+            TaskCompletionSource? done = null;
+            lock (_gate)
+            {
+                if (_downloading)
+                {
+                    // Someone raced us into a download; wait for that one below.
+                    seq = -1;
+                }
+                else
                 {
                     _downloading = true;
                     _downloadError = null;
+                    _downloadProgress = 0;
+                    seq = ++_downloadSeq;
+                    ownsDownload = true;
+                    done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _downloadDone = done;
                 }
-                RaiseStateChanged();
-                await _mgr.DownloadUpdatesAsync(
-                    info,
-                    p =>
-                    {
-                        progress?.Report(p);
-                        lock (_gate) _downloadProgress = p;
-                        RaiseStateChanged();
-                    },
-                    ct).ConfigureAwait(false);
-                lock (_gate)
-                {
-                    _downloadReady = true;
-                    _prepared = info.TargetFullRelease;
-                    _downloading = false;
-                    _downloadProgress = 100;
-                }
-                RaiseStateChanged();
             }
 
-            _mgr.ApplyUpdatesAndRestart(info.TargetFullRelease);
+            if (!ownsDownload)
+            {
+                await WaitForDownloadAsync(ct).ConfigureAwait(false);
+                lock (_gate) prepared = _prepared;
+                if (prepared is null)
+                    return new UpdateApplyOutcome(false, "更新正在下载，请稍候重试");
+                _mgr.ApplyUpdatesAndRestart(prepared);
+                return new UpdateApplyOutcome(true, "正在安装更新并重启…");
+            }
+
+            RaiseStateChanged();
+            var target = info.TargetFullRelease;
+            await _mgr.DownloadUpdatesAsync(
+                info,
+                p =>
+                {
+                    progress?.Report(p);
+                    lock (_gate)
+                    {
+                        if (seq == _downloadSeq) _downloadProgress = p;
+                    }
+                    RaiseStateChanged();
+                },
+                ct).ConfigureAwait(false);
+
+            lock (_gate)
+            {
+                if (seq == _downloadSeq)
+                {
+                    _downloadReady = true;
+                    _prepared = target;
+                    _downloading = false;
+                    _downloadProgress = 100;
+                    _downloadError = null;
+                }
+                done?.TrySetResult();
+            }
+            RaiseStateChanged();
+
+            _mgr.ApplyUpdatesAndRestart(target);
             return new UpdateApplyOutcome(true, "正在安装更新并重启…");
         }
         catch (Exception ex)
@@ -345,12 +427,37 @@ public sealed class AppUpdateService
             Debug.WriteLine("update apply failed: " + ex);
             lock (_gate)
             {
-                _downloading = false;
-                _downloadError = ex.Message;
+                // Only clear download state if this call owned the in-flight download;
+                // never clobber a background preload we merely waited on.
+                if (ownsDownload && seq == _downloadSeq)
+                {
+                    _downloading = false;
+                    _downloadDone?.TrySetResult();
+                }
+                if (ownsDownload) _downloadError = ex.Message;
             }
             RaiseStateChanged();
-            return new UpdateApplyOutcome(false, "更新失败: " + ex.Message);
+            return new UpdateApplyOutcome(false, "更新失败：" + FriendlyUpdateError(ex, isCheck: false));
         }
+    }
+
+    /// <summary>Map raw network/HTTP exceptions to short Chinese guidance for the UI.</summary>
+    private static string FriendlyUpdateError(Exception ex, bool isCheck)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is System.Net.Http.HttpRequestException hre)
+            {
+                return hre.StatusCode is { } sc
+                    ? $"更新服务器返回异常（HTTP {(int)sc}），请稍后重试"
+                    : "无法连接更新服务器，请检查网络或代理";
+            }
+            if (e is TaskCanceledException or TimeoutException or OperationCanceledException)
+                return "连接更新服务器超时，请检查网络或代理";
+            if (e is System.Net.Sockets.SocketException)
+                return "无法连接更新服务器，请检查网络或代理";
+        }
+        return isCheck ? "无法连接更新服务器，请检查网络或代理" : "更新安装包下载或安装失败，请稍后重试";
     }
 
     public void ApplyOnExitIfReady()
@@ -360,6 +467,17 @@ public sealed class AppUpdateService
         if (prepared is null || !_mgr.IsInstalled) return;
         try { _mgr.WaitExitThenApplyUpdates(prepared, silent: true, restart: false); }
         catch (Exception ex) { Debug.WriteLine("Update on exit: " + ex); }
+    }
+
+    /// <summary>Version of a downloaded update that will be applied on next launch, if any.</summary>
+    public string? PreparedStartupVersion
+    {
+        get
+        {
+            VelopackAsset? prepared;
+            lock (_gate) prepared = _downloadReady ? _prepared : null;
+            return prepared is not null && _mgr.IsInstalled ? prepared.Version.ToString() : null;
+        }
     }
 
     public bool ApplyOnStartupIfReady()

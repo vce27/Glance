@@ -35,11 +35,28 @@ public sealed class AppServices
 
     public MainWindow? MainWindow { get; set; }
     public bool MainWindowShown { get; private set; }
-    public event Action<string>? StatusChanged;
+    public event Action<string, bool>? StatusChanged;
     public event Action<CaptureSessionResult>? CaptureCompleted;
 
-    public void ReportStatus(string message)
-        => MainWindow?.DispatcherQueue.TryEnqueue(() => StatusChanged?.Invoke(message));
+    public void ReportStatus(string message, bool isTransient = false)
+        => MainWindow?.DispatcherQueue.TryEnqueue(() => StatusChanged?.Invoke(message, isTransient));
+
+    /// <summary>把底层异常翻译成用户可读的中文后缀；无法归类时返回空串。</summary>
+    internal static string FriendlyErrorSuffix(Exception ex)
+    {
+        var msg = (ex.Message ?? "").ToLowerInvariant();
+        if (ex is UnauthorizedAccessException || msg.Contains("access is denied") || msg.Contains("permission"))
+            return "：没有权限访问屏幕或剪贴板，请检查系统隐私设置。";
+        if (ex is System.Net.Http.HttpRequestException || msg.Contains("network") || msg.Contains("connection"))
+            return "：网络连接失败，请检查网络或代理设置。";
+        if (ex is TimeoutException || msg.Contains("timeout") || msg.Contains("timed out"))
+            return "：操作超时，请稍后重试。";
+        if (msg.Contains("bitmap") || msg.Contains("gdi") || msg.Contains("graphics"))
+            return "：屏幕图像处理失败，请重试。";
+        if (msg.Contains("clipboard"))
+            return "：剪贴板被占用，请关闭占用剪贴板的程序后重试。";
+        return "，请重试。";
+    }
 
     private WordbookWindow? _wordbookWindow;
     private HistoryWindow? _historyWindow;
@@ -51,6 +68,7 @@ public sealed class AppServices
     private TrayIconHost? _tray;
     private Mutex? _singleInstance;
     private EventWaitHandle? _activateEvent;
+    private Thread? _activateThread;
     private volatile bool _activateStop;
     private volatile bool _pendingActivate;
     private string? _prefetchWord;
@@ -124,6 +142,7 @@ public sealed class AppServices
             IsBackground = true,
             Name = "glance-activate",
         };
+        _activateThread = thread;
         thread.Start();
         return true;
     }
@@ -140,9 +159,16 @@ public sealed class AppServices
 
     private void ActivateLoop()
     {
-        while (!_activateStop && _activateEvent is not null)
+        // Block on the event instead of polling every 400 ms; ReleaseSingleInstance sets
+        // _activateStop and signals the event to wake this thread.
+        var ev = _activateEvent;
+        if (ev is null) return;
+        while (!_activateStop)
         {
-            var signaled = _activateEvent.WaitOne(400);
+            bool signaled;
+            try { signaled = ev.WaitOne(Timeout.Infinite); }
+            catch (ObjectDisposedException) { return; }
+            if (_activateStop) return;
             if (!signaled && !_pendingActivate) continue;
             if (MainWindow is null)
             {
@@ -157,9 +183,16 @@ public sealed class AppServices
     public void ReleaseSingleInstance()
     {
         _activateStop = true;
-        try { _activateEvent?.Set(); } catch { /* ignore */ }
-        _activateEvent?.Dispose();
+        var ev = _activateEvent;
+        try { ev?.Set(); } catch { /* ignore */ }
+        var thread = _activateThread;
+        _activateThread = null;
+        if (thread is not null && thread != Thread.CurrentThread)
+        {
+            try { thread.Join(1000); } catch { /* ignore */ }
+        }
         _activateEvent = null;
+        try { ev?.Dispose(); } catch { /* ignore */ }
         try { _singleInstance?.ReleaseMutex(); } catch { /* ignore */ }
         _singleInstance?.Dispose();
         _singleInstance = null;
@@ -183,6 +216,7 @@ public sealed class AppServices
         _wordCapture.TryOcrRegionAsync = OcrDragRegionAsync;
         _wordCapture.SelectionCaptured += OnWordSelectionCaptured;
         _wordCapture.PointerDown += OnWordCapturePointerDown;
+        _wordCapture.SelectionTooLong += OnWordSelectionTooLong;
 
         try
         {
@@ -195,6 +229,8 @@ public sealed class AppServices
         {
             Debug.WriteLine("Tray initialization failed: " + ex);
         }
+
+        SurfaceSettingsRecoveryWarning(window);
 
         window.Closed += (_, _) =>
         {
@@ -244,6 +280,24 @@ public sealed class AppServices
             t.Start();
         }
 #endif
+    }
+
+    /// <summary>Tell the user when settings.json had to be repaired instead of wiping settings silently.</summary>
+    private void SurfaceSettingsRecoveryWarning(MainWindow window)
+    {
+        var warning = Store.ConsumeLoadWarning();
+        if (string.IsNullOrEmpty(warning)) return;
+        var timer = window.DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(1200);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (_tray is { IsAvailable: true })
+                _tray.ShowBalloon("设置已恢复", warning);
+            else
+                ReportStatus(warning, isTransient: false);
+        };
+        timer.Start();
     }
 
     public void ShowMainWindow()
@@ -422,6 +476,17 @@ public sealed class AppServices
         else dq.TryEnqueue(Show);
     }
 
+    private void OnWordSelectionTooLong(int length)
+    {
+        MainWindow?.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_tray is not null && _tray.IsAvailable)
+                _tray.ShowBalloon("划词取词", $"选中的内容有 {length} 个字，超过查词上限 40 字。请只选中一个词，或改用截屏翻译。");
+            else
+                ReportStatus($"选中的内容有 {length} 个字，超过查词上限 40 字。请只选中一个词，或改用截屏翻译。", isTransient: false);
+        });
+    }
+
     private void OnWordCapturePointerDown(int screenX, int screenY)
     {
         Interlocked.Increment(ref _wordLookupVersion);
@@ -500,7 +565,7 @@ public sealed class AppServices
     {
         if (Capture.IsBusy)
         {
-            ReportStatus("已有截屏任务进行中");
+            ReportStatus("已有截屏任务进行中", isTransient: true);
             return new CaptureSessionResult { Cancelled = true };
         }
 
@@ -531,19 +596,19 @@ public sealed class AppServices
             {
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
                     ? "未识别到文字"
-                    : "已复制识别文字");
+                    : "已复制识别文字", isTransient: true);
             }
             else if (result.ApplyToMain)
             {
                 showMainAfter = true;
                 ReportStatus(string.IsNullOrWhiteSpace(result.CopiedText)
                     ? "已送入主窗口（未识别到原文）"
-                    : "已送入主窗口（可点朗读）");
+                    : "已送入主窗口（可点朗读）", isTransient: true);
             }
             else if (result.Cancelled)
                 ReportStatus("");
             else if (result.Translation is not null)
-                ReportStatus("截屏翻译完成");
+                ReportStatus("截屏翻译完成", isTransient: true);
 
             // Only push capture into MainPage when the user asked to apply it.
             if (result.ApplyToMain)
@@ -553,7 +618,7 @@ public sealed class AppServices
         catch (Exception ex)
         {
             Debug.WriteLine("capture failed: " + ex);
-            ReportStatus("截屏失败: " + ex.Message);
+            ReportStatus("截屏失败" + FriendlyErrorSuffix(ex));
             return new CaptureSessionResult { Cancelled = true };
         }
         finally

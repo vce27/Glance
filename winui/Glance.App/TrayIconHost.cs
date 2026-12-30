@@ -26,6 +26,9 @@ internal sealed class TrayIconHost : IDisposable
     private const uint NifMessage = 0x00000001;
     private const uint NifIcon = 0x00000002;
     private const uint NifTip = 0x00000004;
+    private const uint NifInfo = 0x00000010;
+    private const uint NimModify = 0x00000001;
+    private const uint NiifInfo = 0x00000001;
     private const int IdShow = 1001;
     private const int IdCapture = 1002;
     private const int IdQuit = 1003;
@@ -64,6 +67,23 @@ internal sealed class TrayIconHost : IDisposable
         else
             SetTimer(_hwnd, RetryTimer, 5000, IntPtr.Zero);
         return _added;
+    }
+
+    /// <summary>弹一条托盘气泡通知（用于划词超长等需要告知用户却不打断操作的情况）。</summary>
+    public void ShowBalloon(string title, string text)
+    {
+        if (_disposed || !_added) return;
+        var data = new NOTIFYICONDATA
+        {
+            cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATA>(),
+            hWnd = _hwnd,
+            uID = 1,
+            uFlags = NifInfo,
+            szInfo = text,
+            szInfoTitle = title,
+            dwInfoFlags = NiifInfo,
+        };
+        Shell_NotifyIcon(NimModify, ref data);
     }
 
     private IntPtr WndProcImpl(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)

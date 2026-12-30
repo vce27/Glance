@@ -33,34 +33,63 @@ public sealed class CaptureOverlayForm : Form
     private const int CardPadY = 12;
     private const int CardGap = 10;
     private const int MinSelection = 8;
-    private const int ToggleW = 36;
+    private const int ToggleW = 40;
     private const int ToggleH = 20;
     private const int ToggleGap = 6;
     private const int ToolbarGap = 10;
-    private const int CopyBtnSize = 26;
+    private const int ToolbarH = 40;
+    private const int ToolbarPadX = 4;
+    private const int ToolbarRadius = 8;
+    private const int ActionBtnHeight = 32;
+    private const int ActionBtnPadX = 10;
+    private const int ActionBtnGap = 4;
+    private const int GroupPadL = 8;
+    private const int GroupPadR = 8;
+    private const int DividerMargin = 4;
+    private const string CopyLabel = "仅复制译文";
+    private const string OpenLabel = "在主窗口打开";
+    private const string LoadingEscHint = "Esc 取消";
     private const int CardRadius = 10;
     private const float ResultFontSize = 15.5f;
     private const string CompareLabel = "对比";
-    private readonly Font _toggleLabelFont = new("Microsoft YaHei UI", 9f, FontStyle.Regular);
+
+    // WinUI 3 light-theme chrome tokens (overlay floats above arbitrary screen content).
+    private static readonly Color ChromeText = Color.FromArgb(255, 26, 26, 26);
+    private static readonly Color ChromeTextSecondary = Color.FromArgb(255, 93, 93, 93);
+    private static readonly Color ChromeSurface = Color.FromArgb(250, 250, 250);
+    private static readonly Color ChromeSurfaceTranslucent = Color.FromArgb(238, 249, 249, 249);
+    private static readonly Color ChromeAccent = Color.FromArgb(255, 0, 120, 212);
+    private static readonly Color ChromeAccentHover = Color.FromArgb(255, 0, 103, 192);
+    private static readonly Color ChromeHover = Color.FromArgb(14, 0, 0, 0);
+    private static readonly Color ChromeStroke = Color.FromArgb(26, 0, 0, 0);
+    private static readonly Color ChromeDivider = Color.FromArgb(28, 0, 0, 0);
+    private static readonly Color ToggleOffFill = Color.FromArgb(255, 232, 232, 232);
+    private static readonly Color ToggleOffStroke = Color.FromArgb(255, 198, 198, 198);
+    private static readonly Color ToggleOffKnob = Color.FromArgb(255, 95, 95, 95);
+
+    private const int HoverNone = -1;
+    private const int HoverCompare = 0;
+    private const int HoverCopy = 1;
+    private const int HoverOpen = 2;
 
     private readonly Bitmap _screen;
     private readonly Bitmap _dimmed;
-    private readonly Font _uiFont = new("Segoe UI", 11f, FontStyle.Regular);
+    private readonly Font _chromeFont = new("Microsoft YaHei UI", 10f, FontStyle.Regular);
+    private readonly Font _captionFont = new("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
+    private readonly Font _keycapFont = new("Segoe UI", 8f, FontStyle.Regular);
+    private readonly Font _sizeBadgeFont = new("Microsoft YaHei UI", 9f, FontStyle.Bold);
     private readonly Font _resultFont = new("Microsoft YaHei UI", ResultFontSize, FontStyle.Regular);
-    private readonly SolidBrush _whiteBrush = new(Color.White);
     private readonly SolidBrush _resultText = new(Color.FromArgb(255, 28, 28, 30));
-    private readonly SolidBrush _statusBg = new(Color.FromArgb(200, 32, 32, 32));
     private readonly SolidBrush _handleFill = new(Color.FromArgb(0, 120, 212));
-    private readonly SolidBrush _toggleOnBg = new(Color.FromArgb(0x52, 0xC4, 0x1A));
-    private readonly SolidBrush _toggleOffBg = new(Color.FromArgb(0xBF, 0xBF, 0xBF));
-    private readonly SolidBrush _toggleThumb = new(Color.White);
-    private readonly Pen _accentPen = new(Color.FromArgb(0, 120, 212), 2);
+    private readonly Pen _accentPen = new(Color.FromArgb(0, 120, 212), 1.5f);
     private readonly Pen _handleOutline = new(Color.White, 1.5f);
-    private readonly StringFormat _centerFormat = new()
-    {
-        Alignment = StringAlignment.Center,
-        LineAlignment = StringAlignment.Center,
-    };
+    private System.Windows.Forms.Timer? _loadingTimer;
+    private Rectangle _loadingCard;
+    private float _spinnerAngle;
+    private int _hoverControl = HoverNone;
+    private Rectangle _toolbarCard;
+    private Rectangle _sizeBadgeRect;
+    private OverlayToolbarOpacity _toolbarOpacity = OverlayToolbarOpacity.Opaque;
 
     private Point? _start;
     private Rectangle _selection;
@@ -74,17 +103,110 @@ public sealed class CaptureOverlayForm : Form
     private int _translationCardHeight = 28;
     private Rectangle _compareToggle;
     private Rectangle _copyButton;
+    private Rectangle _openMainButton;
     private bool _showCompare = false;
-    private bool _copyDone;
     private Rectangle? _compareBackgroundSelection;
     private Color _compareBackground;
+    private List<Rectangle>? _iconRestoreRegions;
+    private Rectangle _iconRestoreSelection;
+    private bool _iconRestoreReady;
     private (Rectangle Selection, int Height)? _mirrorKey;
     private bool _canMirror;
     private List<(NativeTextReplace.Region Region, Rectangle Area)> _mirrorRegions = [];
     private int? _compareLabelWidth;
     private bool _failed;
-    private Rectangle FailureRetry => new(Math.Max(4, Width / 2 - 92), Math.Max(4, Height / 2 + 8), 84, 30);
-    private Rectangle FailureCancel => new(Math.Max(92, Width / 2 + 8), Math.Max(4, Height / 2 + 8), 84, 30);
+    private Rectangle FailureRetryRect()
+    {
+        var card = FailureCardBounds();
+        var rowW = FailureButtonW * 2 + 8;
+        var x = card.X + (card.Width - rowW) / 2;
+        return new Rectangle(x, card.Y + 88, FailureButtonW, ActionBtnHeight);
+    }
+    private Rectangle FailureCancelRect()
+    {
+        var r = FailureRetryRect();
+        return new Rectangle(r.Right + 8, r.Y, FailureButtonW, ActionBtnHeight);
+    }
+    private const int FailureButtonW = 88;
+    private const int FailureCardHeight = 152;
+    private const int FailureCardGap = 12;
+
+    private Rectangle FailureCardBounds()
+    {
+        var area = SelectionMonitorBounds();
+        var w = Math.Min(300, Math.Max(40, area.Width - 16));
+        const int h = FailureCardHeight;
+        int x, y;
+        if (_selection.IsEmpty)
+        {
+            x = area.X + (area.Width - w) / 2;
+            y = area.Y + (area.Height - h) / 2;
+        }
+        else
+        {
+            // Anchor to the selection (same monitor), never the center of the whole virtual desktop.
+            x = _selection.X + (_selection.Width - w) / 2;
+            var below = _selection.Bottom + FailureCardGap;
+            var above = _selection.Y - h - FailureCardGap;
+            if (below + h <= area.Bottom - 8)
+                y = below;
+            else if (above >= area.Top + 8)
+                y = above;
+            else
+                y = area.Y + (area.Height - h) / 2;
+        }
+        x = Math.Clamp(x, area.X + 8, Math.Max(area.X + 8, area.Right - w - 8));
+        y = Math.Clamp(y, area.Y + 8, Math.Max(area.Y + 8, area.Bottom - h - 8));
+        return new Rectangle(x, y, w, h);
+    }
+
+    /// <summary>
+    /// Client-space bounds of the physical monitor that owns the current selection.
+    /// The overlay spans the whole virtual desktop, so centering chrome on Width/Height
+    /// would place cards on whichever screen happens to contain the virtual center.
+    /// </summary>
+    private Rectangle SelectionMonitorBounds()
+    {
+        var client = new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height));
+        if (_selection.IsEmpty) return client;
+        var center = new Point(
+            _selection.X + _selection.Width / 2,
+            _selection.Y + _selection.Height / 2);
+        foreach (var monitor in EnumerateClientMonitors())
+        {
+            if (!monitor.Contains(center)) continue;
+            var clipped = Rectangle.Intersect(client, monitor);
+            if (!clipped.IsEmpty) return clipped;
+        }
+        return client;
+    }
+
+    private IEnumerable<Rectangle> EnumerateClientMonitors()
+    {
+        if (MonitorsForTests is { Count: > 0 } testMonitors)
+        {
+            foreach (var monitor in testMonitors)
+                yield return monitor;
+            yield break;
+        }
+        // Overlay client coordinates map 1:1 onto the virtual-desktop snapshot (form Bounds hold its origin).
+        var origin = Bounds.Location;
+        foreach (var screen in Screen.AllScreens)
+        {
+            var b = screen.Bounds;
+            yield return new Rectangle(b.X - origin.X, b.Y - origin.Y, b.Width, b.Height);
+        }
+    }
+
+    /// <summary>Test hook: client-space monitor rectangles, so multi-monitor layout can be checked on any machine.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal IReadOnlyList<Rectangle>? MonitorsForTests { get; set; }
+
+    /// <summary>Test hook: last painted failure card bounds.</summary>
+    internal Rectangle FailureCardForTests => FailureCardBounds();
+
+    /// <summary>Test hook: retry button bounds for the current failure card.</summary>
+    internal Rectangle FailureRetryBoundsForTests => FailureRetryRect();
 
     /// <summary>When true: original in selection + translation card. When false: translation fills selection.</summary>
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -104,6 +226,22 @@ public sealed class CaptureOverlayForm : Form
     }
 
     public event Action<bool>? CompareOverlayChanged;
+
+    /// <summary>截屏结果工具条背景：不透明 / 半透明 / 透明。</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public OverlayToolbarOpacity ToolbarOpacity
+    {
+        get => _toolbarOpacity;
+        set
+        {
+            if (_toolbarOpacity == value) return;
+            _toolbarOpacity = value;
+            if (!IsDisposed && !_toolbarCard.IsEmpty)
+                Invalidate(InflateRect(_toolbarCard, 12));
+        }
+    }
+
+    private bool ToolbarTransparent => _toolbarOpacity == OverlayToolbarOpacity.Transparent;
 
     private enum DragMode { None, MoveSelection, ResizeSelection, Reselect }
     private DragMode _dragMode;
@@ -152,7 +290,7 @@ public sealed class CaptureOverlayForm : Form
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
     }
 
-    public void ShowLoading(string text = "翻译中…")
+    public void ShowLoading(string text = "识别并翻译中…")
     {
         _failed = false;
         _statusText = text;
@@ -161,8 +299,11 @@ public sealed class CaptureOverlayForm : Form
         _resultImage = null;
         _targetText = "";
         _pairs = [];
+        _hoverControl = HoverNone;
         Result = null;
         Cursor = Cursors.Cross;
+        _spinnerAngle = 0;
+        StartLoadingSpinner();
         Invalidate();
         Update();
     }
@@ -172,6 +313,8 @@ public sealed class CaptureOverlayForm : Form
         _failed = true;
         _showingResult = false;
         _statusText = message;
+        _hoverControl = HoverNone;
+        StopLoadingSpinner();
         Result = null;
         Invalidate();
     }
@@ -180,14 +323,49 @@ public sealed class CaptureOverlayForm : Form
     {
         Result = null;
         _showingResult = false;
+        _hoverControl = HoverNone;
+        StopLoadingSpinner();
         Cursor = Cursors.Cross;
         Invalidate();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
+    private void StartLoadingSpinner()
+    {
+        if (_loadingTimer is null)
+        {
+            _loadingTimer = new System.Windows.Forms.Timer { Interval = 33 };
+            _loadingTimer.Tick += (_, _) =>
+            {
+                _spinnerAngle = (_spinnerAngle + 24f) % 360f;
+                if (!_loadingCard.IsEmpty && !IsDisposed)
+                    Invalidate(InflateRect(_loadingCard, 12));
+            };
+        }
+        _loadingTimer.Start();
+    }
+
+    private void StopLoadingSpinner()
+    {
+        _loadingTimer?.Stop();
+        _loadingCard = Rectangle.Empty;
+    }
+
     /// <summary>Test hook: set the capture selection without mouse input.</summary>
-    internal void SetSelectionForTests(Rectangle selection)
-        => _selection = selection;
+    internal void SetSelectionForTests(Rectangle selection, bool selecting = false)
+    {
+        _selection = selection;
+        _selecting = selecting;
+    }
+
+    /// <summary>Test hook: pixel-size badge bounds for the current selection.</summary>
+    internal Rectangle SizeBadgeForTests => SizeBadgeBounds(_selection);
+
+    /// <summary>Test hook: last painted size badge (empty when not drawn).</summary>
+    internal Rectangle LastSizeBadgeForTests => _sizeBadgeRect;
+
+    /// <summary>Test hook: last laid-out toolbar card bounds.</summary>
+    internal Rectangle ToolbarCardForTests => _toolbarCard;
 
     /// <summary>Test hook: measured translation card height after ShowTranslatedResult.</summary>
     internal int TranslationCardHeightForTests => _translationCardHeight;
@@ -198,12 +376,15 @@ public sealed class CaptureOverlayForm : Form
     /// <summary>Test hook: laid-out translation card bounds.</summary>
     internal Rectangle TranslationCardForTests => LayoutTranslationCard();
 
+    /// <summary>Test hook: original icon regions restored over the Youdao layout image.</summary>
+    internal IReadOnlyList<Rectangle> IconRestoreRegionsForTests => IconRestoreRegions();
+
     /// <summary>Test hook: compare/copy toolbar after layout (STA).</summary>
     internal (Rectangle Compare, Rectangle Copy) ToolbarForTests()
     {
         _translationCard = LayoutTranslationCard();
-        LayoutToolbar(out var compare, out var copy);
-        return (compare, copy);
+        LayoutToolbar(out var compare, out var copy, out var open);
+        return (compare, Rectangle.Union(copy, open));
     }
 
     /// <summary>Test hook: paint the current overlay into a bitmap (STA).</summary>
@@ -215,6 +396,17 @@ public sealed class CaptureOverlayForm : Form
         DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
         return bmp;
     }
+
+    /// <summary>Test hook: exercises the toolbar「仅复制译文」path without touching the real clipboard.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<string, bool>? ClipboardWriterForTests { get; set; }
+
+    internal void CopyTranslationForTests() => CopyTranslationOnly();
+
+    internal string? StatusTextForTests => _statusText;
+
+    /// <summary>Test hook: last laid-out loading card bounds (set while painting).</summary>
+    internal Rectangle LoadingCardForTests => _loadingCard;
 
     public void ShowTranslatedResult(byte[]? jpegBytes, IReadOnlyList<TranslationPair>? pairs = null)
     {
@@ -238,7 +430,10 @@ public sealed class CaptureOverlayForm : Form
 
         _showingResult = true;
         _statusText = null;
-        _copyDone = false;
+        _hoverControl = HoverNone;
+        StopLoadingSpinner();
+        _iconRestoreRegions = null;
+        _iconRestoreReady = false;
         _translationCardHeight = MeasureTranslationHeight();
         _translationCard = LayoutTranslationCard();
         Cursor = Cursors.Default;
@@ -265,20 +460,11 @@ public sealed class CaptureOverlayForm : Form
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         // BackgroundImage already paints _dimmed into the dirty region — don't blit full screen again.
+        _sizeBadgeRect = Rectangle.Empty;
 
         if (_failed)
         {
-            var panel = new Rectangle(Math.Max(0, Width / 2 - 120), Math.Max(0, Height / 2 - 38), 240, 86);
-            g.FillRectangle(_statusBg, panel);
-            TextRenderer.DrawText(g, _statusText + "，可重试", _uiFont,
-                new Rectangle(panel.X, panel.Y + 4, panel.Width, 30), Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            foreach (var (rect, label) in new[] { (FailureRetry, "重试"), (FailureCancel, "取消") })
-            {
-                g.FillRectangle(_handleFill, rect);
-                TextRenderer.DrawText(g, label, _uiFont, rect, Color.White,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-            }
+            DrawFailurePanel(g);
             return;
         }
 
@@ -294,16 +480,219 @@ public sealed class CaptureOverlayForm : Form
             g.DrawImage(_screen, 0, 0, Width, Height);
             g.ResetClip();
             g.DrawRectangle(_accentPen, _selection);
+            if (_selecting)
+                DrawSizeBadge(g);
         }
 
         if (!string.IsNullOrEmpty(_statusText))
+            DrawLoadingCard(g);
+    }
+
+    /// <summary>
+    /// Pixel-size chip (e.g. 「128 × 83 px」) shown above the selection while dragging/resizing,
+    /// matching the physical pixels of the captured snapshot.
+    /// </summary>
+    private void DrawSizeBadge(Graphics g)
+    {
+        var rect = SizeBadgeBounds(_selection);
+        if (rect.IsEmpty) return;
+        _sizeBadgeRect = rect;
+
+        var text = SizeBadgeText(_selection);
+        using (var fill = new SolidBrush(Color.FromArgb(235, 32, 32, 32)))
+        using (var path = RoundedRect(rect, 4))
+            g.FillPath(fill, path);
+        TextRenderer.DrawText(g, text, _sizeBadgeFont, rect, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    private static string SizeBadgeText(Rectangle selection)
+        => $"{Math.Max(0, selection.Width)} × {Math.Max(0, selection.Height)} px";
+
+    private Rectangle SizeBadgeBounds(Rectangle selection)
+    {
+        if (selection.IsEmpty) return Rectangle.Empty;
+        var text = SizeBadgeText(selection);
+        var size = TextRenderer.MeasureText(text, _sizeBadgeFont, new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        var w = Math.Max(1, size.Width) + 14;
+        var h = Math.Max(22, size.Height + 8);
+        const int gap = 6;
+        var maxX = Math.Max(4, Width - w - 4);
+        var maxY = Math.Max(4, Height - h - 4);
+        if (Width < w + 8 || Height < h + 8) return Rectangle.Empty;
+
+        // Prefer above the selection (like the reference chip); tuck inside its top-left when clipped.
+        var x = Math.Clamp(selection.X, 4, maxX);
+        var y = selection.Y - h - gap;
+        if (y < 4)
         {
-            var rect = _selection.IsEmpty
-                ? new Rectangle(Width / 2 - 80, Height / 2 - 20, 160, 40)
-                : new Rectangle(_selection.X, Math.Max(0, _selection.Y - 36), Math.Max(120, _selection.Width), 32);
-            g.FillRectangle(_statusBg, rect);
-            g.DrawString(_statusText, _uiFont, _whiteBrush, rect, _centerFormat);
+            x = Math.Clamp(selection.X + gap, 4, maxX);
+            y = selection.Y + gap;
         }
+        y = Math.Clamp(y, 4, maxY);
+        return new Rectangle(x, y, w, h);
+    }
+
+    /// <summary>
+    /// WinUI-flavoured floating surface: soft shadow + rounded near-white face + hairline stroke.
+    /// </summary>
+    private static void DrawFloatingSurface(Graphics g, Rectangle rect, int radius, Color? fill = null)
+    {
+        if (rect.Width <= 0 || rect.Height <= 0) return;
+        for (var i = 3; i >= 1; i--)
+        {
+            var shadow = rect;
+            shadow.Inflate(i, i);
+            shadow.Offset(0, 2);
+            using var brush = new SolidBrush(Color.FromArgb(10 + (3 - i) * 7, 0, 0, 0));
+            using var path = RoundedRect(shadow, radius + i);
+            g.FillPath(brush, path);
+        }
+
+        using (var brush = new SolidBrush(fill ?? ChromeSurface))
+        using (var path = RoundedRect(rect, radius))
+            g.FillPath(brush, path);
+        using var border = new Pen(ChromeStroke, 1f);
+        using var outline = RoundedRect(rect, radius);
+        g.DrawPath(border, outline);
+    }
+
+    private static string StripLoadingEscHint(string? status)
+    {
+        var text = (status ?? "").Trim();
+        if (text.Length == 0) text = "识别并翻译中…";
+        foreach (var sep in new[] { " Esc 取消", "Esc 取消" })
+        {
+            if (text.EndsWith(sep, StringComparison.Ordinal))
+            {
+                text = text[..^sep.Length].TrimEnd(' ', '·', '-', '…');
+                break;
+            }
+        }
+        if (text.Length == 0) text = "识别并翻译中…";
+        // Keep the ellipsis that the strip might have eaten along with the hint separator.
+        if (!text.EndsWith('…') && !text.EndsWith("...", StringComparison.Ordinal)) text += "…";
+        return text;
+    }
+
+    private void DrawLoadingCard(Graphics g)
+    {
+        var text = StripLoadingEscHint(_statusText);
+        var textW = MeasureChromeText(text, _chromeFont);
+        var escW = MeasureChromeText("Esc", _keycapFont);
+        var cancelW = MeasureChromeText("取消", _captionFont);
+        var keyW = escW + 12;
+        const int padX = 14;
+        const int spinner = 16;
+        const int gapSpinner = 10;
+        const int gapHint = 16;
+        const int keyH = 20;
+        var cardW = padX + spinner + gapSpinner + textW + gapHint + keyW + 6 + cancelW + padX;
+        var cardH = 44;
+
+        int x, y;
+        if (_selection.IsEmpty)
+        {
+            x = (Width - cardW) / 2;
+            y = (Height - cardH) / 2;
+        }
+        else
+        {
+            var area = SelectionMonitorBounds();
+            x = _selection.X + (_selection.Width - cardW) / 2;
+            var above = _selection.Y - cardH - 8;
+            y = above >= area.Top + 4 ? above : _selection.Bottom + 8;
+            if (y + cardH > area.Bottom - 4) y = Math.Max(area.Top + 4, above);
+        }
+        // Clamp inside the selection's monitor so the card never spills onto a neighbouring screen.
+        var clamp = _selection.IsEmpty
+            ? new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height))
+            : SelectionMonitorBounds();
+        x = Math.Clamp(x, clamp.X + 8, Math.Max(clamp.X + 8, clamp.Right - cardW - 8));
+        y = Math.Clamp(y, clamp.Y + 8, Math.Max(clamp.Y + 8, clamp.Bottom - cardH - 8));
+        var card = new Rectangle(x, y, cardW, cardH);
+        _loadingCard = card;
+
+        DrawFloatingSurface(g, card, 8);
+
+        // WinUI ProgressRing: light track + rotating accent arc.
+        var ring = new Rectangle(card.X + padX, card.Y + (cardH - spinner) / 2, spinner, spinner);
+        using (var trackPen = new Pen(Color.FromArgb(255, 226, 226, 226), 2f))
+            g.DrawEllipse(trackPen, ring);
+        using (var arcPen = new Pen(ChromeAccent, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(arcPen, ring, _spinnerAngle, 270f);
+
+        var textRect = new Rectangle(ring.Right + gapSpinner, card.Y,
+            textW + 4, cardH);
+        TextRenderer.DrawText(g, text, _chromeFont, textRect, ChromeText,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        var key = new Rectangle(textRect.X + textW + gapHint, card.Y + (cardH - keyH) / 2, keyW, keyH);
+        using (var keyBg = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+        using (var keyPath = RoundedRect(key, 4))
+            g.FillPath(keyBg, keyPath);
+        using (var keyBorder = new Pen(Color.FromArgb(255, 209, 209, 209), 1f))
+        using (var keyPath = RoundedRect(key, 4))
+            g.DrawPath(keyBorder, keyPath);
+        TextRenderer.DrawText(g, "Esc", _keycapFont, key, ChromeText,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        var cancelRect = new Rectangle(key.Right + 6, card.Y, cancelW + 4, cardH);
+        TextRenderer.DrawText(g, "取消", _captionFont, cancelRect, ChromeTextSecondary,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    private void DrawFailurePanel(Graphics g)
+    {
+        var card = FailureCardBounds();
+        DrawFloatingSurface(g, card, 8);
+
+        var title = string.IsNullOrWhiteSpace(_statusText) ? "识别失败" : _statusText;
+        var titleRect = new Rectangle(card.X + 16, card.Y + 22, card.Width - 32, 26);
+        TextRenderer.DrawText(g, title, _chromeFont, titleRect, ChromeText,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+        var subRect = new Rectangle(card.X + 16, card.Y + 48, card.Width - 32, 20);
+        TextRenderer.DrawText(g, "可以重试，或按 Esc 取消", _captionFont, subRect, ChromeTextSecondary,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+        var retry = FailureRetryRect();
+        using (var fill = new SolidBrush(ChromeAccent))
+        using (var path = RoundedRect(retry, 4))
+            g.FillPath(fill, path);
+        TextRenderer.DrawText(g, "重试", _chromeFont, retry, Color.White,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        var cancel = FailureCancelRect();
+        using (var fill = new SolidBrush(Color.FromArgb(255, 243, 243, 243)))
+        using (var path = RoundedRect(cancel, 4))
+            g.FillPath(fill, path);
+        using (var border = new Pen(Color.FromArgb(255, 214, 214, 214), 1f))
+        using (var path = RoundedRect(cancel, 4))
+            g.DrawPath(border, path);
+        TextRenderer.DrawText(g, "取消", _chromeFont, cancel, ChromeText,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        var captionRect = new Rectangle(card.X + 8, card.Y + 128, card.Width - 16, 18);
+        TextRenderer.DrawText(g, "Enter 重试 · Esc 取消 · 右键关闭", _captionFont, captionRect, ChromeTextSecondary,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    private static int MeasureChromeText(string text, Font font)
+    {
+        var size = TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        return Math.Max(1, size.Width);
     }
 
     private void DrawResultViews(Graphics g)
@@ -333,6 +722,9 @@ public sealed class CaptureOverlayForm : Form
             g.DrawEllipse(_handleOutline, r);
         }
 
+        if (adjusting)
+            DrawSizeBadge(g);
+
         if (!adjusting && _showCompare)
         {
             _translationCard = LayoutTranslationCard();
@@ -345,28 +737,108 @@ public sealed class CaptureOverlayForm : Form
         }
 
         // Draw last so a large translation card never covers the controls.
-        LayoutToolbar(out _compareToggle, out _copyButton);
-        DrawCompareToggle(g);
-        DrawCopyButton(g);
+        LayoutToolbar(out _compareToggle, out _copyButton, out _openMainButton);
+        DrawResultToolbar(g);
         DrawShortcutHint(g);
+        DrawResultToast(g);
+    }
+
+    /// <summary>WinUI CommandBar-style floating pill: 对比 toggle | 仅复制译文 / 在主窗口打开.</summary>
+    private void DrawResultToolbar(Graphics g)
+    {
+        if (_toolbarCard.IsEmpty) return;
+        // Opaque: WinUI card surface; translucent: frosted alpha surface;
+        // transparent: no backdrop at all — controls float directly over the screen.
+        if (_toolbarOpacity == OverlayToolbarOpacity.Opaque)
+            DrawFloatingSurface(g, _toolbarCard, ToolbarRadius);
+        else if (_toolbarOpacity == OverlayToolbarOpacity.Translucent)
+            DrawFloatingSurface(g, _toolbarCard, ToolbarRadius, Color.FromArgb(168, ChromeSurface));
+
+        if (!_compareToggle.IsEmpty && !_copyButton.IsEmpty)
+        {
+            var dx = _compareToggle.Right + DividerMargin;
+            using var pen = new Pen(
+                ToolbarTransparent ? Color.FromArgb(80, 255, 255, 255) : ChromeDivider, 1f);
+            g.DrawLine(pen, dx, _toolbarCard.Y + 10, dx, _toolbarCard.Bottom - 10);
+        }
+
+        DrawCompareToggle(g);
+        DrawActionButton(g, _copyButton, CopyLabel, primary: false);
+        DrawActionButton(g, _openMainButton, OpenLabel, primary: true);
+    }
+
+    /// <summary>Toolbar label with a subtle drop shadow in transparent mode so white glyphs stay readable.</summary>
+    private void DrawToolbarLabel(Graphics g, string text, Rectangle rect, Color color, TextFormatFlags flags)
+    {
+        if (ToolbarTransparent)
+        {
+            var shadow = rect;
+            shadow.Offset(0, 1);
+            TextRenderer.DrawText(g, text, _chromeFont, shadow, Color.FromArgb(160, 0, 0, 0), flags);
+        }
+        TextRenderer.DrawText(g, text, _chromeFont, rect, color, flags);
+    }
+
+    /// <summary>Transient failure hint (e.g. clipboard busy) shown over the result view.</summary>
+    private void DrawResultToast(Graphics g)
+    {
+        if (string.IsNullOrEmpty(_statusText)) return;
+        var area = SelectionMonitorBounds();
+        var size = TextRenderer.MeasureText(_statusText, _chromeFont);
+        var width = Math.Min(area.Width - 16, size.Width + 28);
+        var height = Math.Max(36, size.Height + 14);
+        var rect = new Rectangle(
+            area.X + Math.Max(8, (area.Width - width) / 2),
+            Math.Clamp(area.Y + (area.Height - height) / 2, area.Y + 8, Math.Max(area.Y + 8, area.Bottom - height - 8)),
+            Math.Max(1, width),
+            height);
+        DrawFloatingSurface(g, rect, 6);
+        g.SetClip(rect, CombineMode.Intersect);
+        TextRenderer.DrawText(g, _statusText, _chromeFont, rect, ChromeText,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        g.ResetClip();
     }
 
     private void DrawShortcutHint(Graphics g)
     {
-        var text = "C 对比 · Ctrl+C 原文 · Ctrl+Shift+C 译文 · Esc 关闭";
-        var size = TextRenderer.MeasureText(g, text, _uiFont);
-        if (size.Width + 20 > Width || size.Height + 12 > Height) return;
-        var hint = new Rectangle((Width - size.Width - 20) / 2, Height - size.Height - 20,
-            size.Width + 20, size.Height + 12);
-        if (hint.IntersectsWith(_selection) || hint.IntersectsWith(_translationCard)
-            || hint.IntersectsWith(_compareToggle) || hint.IntersectsWith(_copyButton))
-            hint.Y = 8;
-        if (hint.IntersectsWith(_selection) || hint.IntersectsWith(_translationCard)
-            || hint.IntersectsWith(_compareToggle) || hint.IntersectsWith(_copyButton)) return;
-        using var path = RoundedRect(hint, hint.Height / 2);
-        g.FillPath(_statusBg, path);
-        TextRenderer.DrawText(g, text, _uiFont, hint, Color.White,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        var text = ShortcutHintText(g);
+        if (text is null) return;
+        var area = SelectionMonitorBounds();
+        var size = TextRenderer.MeasureText(text, _captionFont);
+        if (size.Width + 24 > area.Width || size.Height + 12 > area.Height) return;
+        var hint = new Rectangle(
+            area.X + (area.Width - size.Width - 24) / 2,
+            area.Bottom - size.Height - 22,
+            size.Width + 24,
+            size.Height + 14);
+        bool Blocked(Rectangle r)
+            => r.IntersectsWith(_selection) || r.IntersectsWith(_translationCard)
+               || (!_toolbarCard.IsEmpty && r.IntersectsWith(_toolbarCard))
+               || r.IntersectsWith(_compareToggle) || r.IntersectsWith(_copyButton)
+               || r.IntersectsWith(_openMainButton);
+        if (Blocked(hint)) hint.Y = area.Y + 8;
+        if (Blocked(hint)) return;
+        using (var bg = new SolidBrush(ChromeSurfaceTranslucent))
+        using (var path = RoundedRect(hint, 6))
+            g.FillPath(bg, path);
+        using (var pen = new Pen(ChromeStroke, 1f))
+        using (var path = RoundedRect(hint, 6))
+            g.DrawPath(pen, path);
+        TextRenderer.DrawText(g, text, _captionFont, hint, ChromeTextSecondary,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+    }
+
+    /// <summary>Bottom hint line listing every usable shortcut; null when it cannot fit.</summary>
+    private string? ShortcutHintText(Graphics g)
+    {
+        const string full = "C 对比 · Ctrl+C 复制原文 · Ctrl+Shift+C 复制译文 · Esc 关闭";
+        const string compact = "C 对比 · Ctrl+C 原文 · Ctrl+Shift+C 译文 · Esc 关闭";
+        var areaWidth = SelectionMonitorBounds().Width;
+        if (TextRenderer.MeasureText(full, _captionFont).Width + 24 <= areaWidth) return full;
+        if (TextRenderer.MeasureText(compact, _captionFont).Width + 24 <= areaWidth) return compact;
+        return null;
     }
 
     private void DrawTranslationInSelection(Graphics g)
@@ -374,15 +846,10 @@ public sealed class CaptureOverlayForm : Form
         // 先铺原图像素，再尽量「原地换字」（有道感）；贴图/白纱仅作退路。
         g.DrawImage(_screen, 0, 0, Width, Height);
 
-        var thin = _selection.Height <= 48;
-        var skipImage = _resultImage is null || LayoutImageHeuristics.ShouldSkip(_resultImage);
-        var canStretchImage = _resultImage is not null
-            && !thin
-            && _resultImage.Height > 0
-            && _selection.Height >= _resultImage.Height * 0.45
-            && !skipImage;
-
-        if (canStretchImage && string.IsNullOrWhiteSpace(_targetText))
+        // 有道返回的整图渲染结果就是「原图版式 + 译文」：能用就优先贴它，
+        // 这样行距/换行/按钮/图标都跟原图一致（比逐框重绘稳定得多）。
+        // 只有图片空白/空 inpaint/比例不对（或细长条选区需要清晰文字）才走 NativeTextReplace。
+        if (CanUseLayoutImage())
         {
             DrawLayoutImage(g, _selection);
             return;
@@ -400,6 +867,23 @@ public sealed class CaptureOverlayForm : Form
     }
 
     /// <summary>
+    /// True when Youdao's rendered layout image is safe to stretch into the selection.
+    /// When true the image is the authoritative visual result and the caller should not
+    /// replace its text with a Bing/LLM re-translation — that would no longer match the image.
+    /// </summary>
+    public bool HasUsableLayoutImage => CanUseLayoutImage();
+
+    private bool CanUseLayoutImage()
+    {
+        if (_resultImage is null || _selection.IsEmpty) return false;
+        if (_resultImage.Width <= 0 || _resultImage.Height <= 0) return false;
+        if (_selection.Height <= 48) return false;
+        if (_selection.Height < _resultImage.Height * 0.45) return false;
+        if (_resultImage.Width > _selection.Width * 2 || _resultImage.Height > _selection.Height * 2) return false;
+        return !LayoutImageHeuristics.ShouldSkip(_resultImage);
+    }
+
+    /// <summary>
     /// 对比气泡：不透原文的毛玻璃底 + 译文墨色，贴在选区上方。
     /// </summary>
     private void DrawCompareCard(Graphics g, Rectangle card)
@@ -414,6 +898,17 @@ public sealed class CaptureOverlayForm : Form
         var state = g.Save();
         using (var path = RoundedRect(card, radius))
             g.SetClip(path, CombineMode.Replace);
+        if (CompareUsesLayoutImage && _resultImage is not null)
+        {
+            // 有道整图渲染：对照卡片直接贴原版式图，行距/换行/按钮跟原文一模一样，
+            // 不再用自绘文字重排（自绘永远对不齐图标与控件）。
+            DrawLayoutImageCore(g, card);
+            g.Restore(state);
+            using var outline = new Pen(Color.FromArgb(40, 0, 0, 0), 1f);
+            using var outlinePath = RoundedRect(card, radius);
+            g.DrawPath(outline, outlinePath);
+            return;
+        }
         if (CanMirrorCompareLayout() && card.Height == _selection.Height)
         {
             using var font = CreateCompareDrawFont();
@@ -531,12 +1026,47 @@ public sealed class CaptureOverlayForm : Form
 
     private void DrawLayoutImage(Graphics g, Rectangle dest)
     {
+        g.SetClip(dest, CombineMode.Replace);
+        DrawLayoutImageCore(g, dest);
+        g.ResetClip();
+    }
+
+    /// <summary>
+    /// Small non-text ink islands (icons/symbols) of the original screenshot that must be pasted
+    /// back over Youdao's layout image because its OCR turned them into stray letters ("L", "t"…).
+    /// </summary>
+    private IReadOnlyList<Rectangle> IconRestoreRegions()
+    {
+        if (_selection.IsEmpty || _resultImage is null) return [];
+        if (_iconRestoreReady && _iconRestoreSelection == _selection)
+            return _iconRestoreRegions ?? [];
+        _iconRestoreRegions = LayoutIconRestore.Compute(_screen, _selection, _pairs);
+        _iconRestoreSelection = _selection;
+        _iconRestoreReady = true;
+        return _iconRestoreRegions;
+    }
+
+    /// <summary>Draws the Youdao layout bitmap into dest using the caller's existing clip.</summary>
+    private void DrawLayoutImageCore(Graphics g, Rectangle dest)
+    {
         var old = g.InterpolationMode;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.SetClip(dest, CombineMode.Replace);
         g.DrawImage(_resultImage!, dest, new Rectangle(0, 0, _resultImage!.Width, _resultImage.Height), GraphicsUnit.Pixel);
-        g.ResetClip();
         g.InterpolationMode = old;
+
+        var regions = IconRestoreRegions();
+        if (regions.Count == 0) return;
+        var sx = (float)dest.Width / _selection.Width;
+        var sy = (float)dest.Height / _selection.Height;
+        foreach (var r in regions)
+        {
+            var dst = new Rectangle(
+                dest.X + (int)Math.Round((r.X - _selection.X) * sx),
+                dest.Y + (int)Math.Round((r.Y - _selection.Y) * sy),
+                Math.Max(1, (int)Math.Round(r.Width * sx)),
+                Math.Max(1, (int)Math.Round(r.Height * sy)));
+            g.DrawImage(_screen, dst, r, GraphicsUnit.Pixel);
+        }
     }
 
     private void DrawPlainTranslation(Graphics g, Rectangle dest, bool thin, Color? ink = null)
@@ -595,8 +1125,33 @@ public sealed class CaptureOverlayForm : Form
 
     private float ComparePixelFontSize() => NativeTextReplace.ResultFontPixels(_pairs);
 
+    /// <summary>对比卡片是否直接使用有道整图版式（与原文逐像素同版式）。</summary>
+    private bool CompareUsesLayoutImage => CanUseLayoutImage();
+
+    /// <summary>
+    /// 整图版式对照卡片的尺寸：宽对齐选区，高按整图比例，放不下时等比缩宽而不是压扁。
+    /// </summary>
+    private Size CompareLayoutImageSize()
+    {
+        if (_resultImage is null || _selection.IsEmpty) return new Size(40, 44);
+        var maxW = Math.Max(40, Math.Min(_selection.Width, Width - 8));
+        var maxH = Math.Min(Math.Max(120, (int)(Height * 0.48)), Height - 8);
+        var w = maxW;
+        var h = (int)Math.Round(w * (double)_resultImage.Height / _resultImage.Width);
+        if (h > maxH)
+        {
+            h = maxH;
+            w = (int)Math.Round(h * (double)_resultImage.Width / _resultImage.Height);
+        }
+        return new Size(Math.Max(40, w), Math.Max(44, h));
+    }
+
     private int MeasureTranslationHeight()
     {
+        // 有道整图渲染可用时：对照卡片版式跟原文完全一致（同宽同比例同布局）。
+        if (CompareUsesLayoutImage)
+            return CompareLayoutImageSize().Height;
+
         // Prefer text height — image-aspect cards from blank Youdao JPEGs grew into huge white slabs.
         // Cap by screen, never by thin selection height (字幕行框会把长译文裁成省略号).
         if (!string.IsNullOrWhiteSpace(_targetText))
@@ -651,6 +1206,7 @@ public sealed class CaptureOverlayForm : Form
     private int IdealCardWidth()
     {
         if (_selection.IsEmpty) return Math.Min(360, Math.Max(40, Width - 8));
+        if (CompareUsesLayoutImage) return CompareLayoutImageSize().Width;
         var baseW = Math.Max(40, _selection.Width);
         var maxW = Math.Max(40, Width - 8);
 
@@ -685,96 +1241,86 @@ public sealed class CaptureOverlayForm : Form
     {
         if (_compareToggle.IsEmpty) return;
 
+        if (_hoverControl == HoverCompare)
+        {
+            using var hover = new SolidBrush(ToolbarTransparent ? Color.FromArgb(64, 0, 0, 0) : ChromeHover);
+            using var hoverPath = RoundedRect(_compareToggle, 4);
+            g.FillPath(hover, hoverPath);
+        }
+
         var labelW = _compareLabelWidth ??= MeasureLabelWidth(CompareLabel);
-        var labelRect = new Rectangle(_compareToggle.X, _compareToggle.Y, labelW, ToggleH);
+        var labelRect = new Rectangle(_compareToggle.X + GroupPadL, _compareToggle.Y,
+            labelW + 2, _compareToggle.Height);
+        DrawToolbarLabel(g, CompareLabel, labelRect, ToolbarTransparent ? Color.White : ChromeText,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
+            | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        // WinUI ToggleSwitch: 40x20 track, accent when on, gray outline off, 12px knob.
         var track = new Rectangle(
-            _compareToggle.X + labelW + ToggleGap,
-            _compareToggle.Y,
+            _compareToggle.Right - GroupPadR - ToggleW,
+            _compareToggle.Y + (_compareToggle.Height - ToggleH) / 2,
             ToggleW,
             ToggleH);
-
-        // Soft dark chip behind the two characters so they stay readable.
-        using (var labelBg = new SolidBrush(Color.FromArgb(170, 0, 0, 0)))
-        using (var labelPath = RoundedRect(Rectangle.Inflate(labelRect, 4, 0), ToggleH / 2))
-            g.FillPath(labelBg, labelPath);
-
-        using var nearCenter = new StringFormat
+        if (_showCompare)
         {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-            FormatFlags = StringFormatFlags.NoClip | StringFormatFlags.NoWrap,
-        };
-        g.DrawString(CompareLabel, _toggleLabelFont, _whiteBrush, labelRect, nearCenter);
+            using var trackFill = new SolidBrush(ChromeAccent);
+            using var trackPath = RoundedRect(track, track.Height / 2);
+            g.FillPath(trackFill, trackPath);
+        }
+        else if (ToolbarTransparent)
+        {
+            // No backdrop behind the bar — use a dark glass track with a light outline.
+            using var trackFill = new SolidBrush(Color.FromArgb(150, 24, 24, 24));
+            using var trackPath = RoundedRect(track, track.Height / 2);
+            g.FillPath(trackFill, trackPath);
+            using var trackPen = new Pen(Color.FromArgb(150, 255, 255, 255), 1f);
+            using var trackOutline = RoundedRect(track, track.Height / 2);
+            g.DrawPath(trackPen, trackOutline);
+        }
+        else
+        {
+            using var trackFill = new SolidBrush(ToggleOffFill);
+            using var trackPath = RoundedRect(track, track.Height / 2);
+            g.FillPath(trackFill, trackPath);
+            using var trackPen = new Pen(ToggleOffStroke, 1f);
+            using var trackOutline = RoundedRect(track, track.Height / 2);
+            g.DrawPath(trackPen, trackOutline);
+        }
 
-        var trackBg = _showCompare ? _toggleOnBg : _toggleOffBg;
-        using (var trackPath = RoundedRect(track, track.Height / 2))
-            g.FillPath(trackBg, trackPath);
-
-        const int pad = 2;
-        var thumbSize = ToggleH - pad * 2;
-        var thumbX = _showCompare
-            ? track.Right - pad - thumbSize
-            : track.X + pad;
-        g.FillEllipse(_toggleThumb, new Rectangle(thumbX, track.Y + pad, thumbSize, thumbSize));
+        const int pad = 4;
+        var knob = ToggleH - pad * 2;
+        var knobX = _showCompare ? track.Right - pad - knob : track.X + pad;
+        using var knobBrush = new SolidBrush(_showCompare || ToolbarTransparent ? Color.White : ToggleOffKnob);
+        g.FillEllipse(knobBrush, new Rectangle(knobX, track.Y + pad, knob, knob));
     }
 
-    private void DrawCopyButton(Graphics g)
+    private void DrawActionButton(Graphics g, Rectangle button, string label, bool primary)
     {
-        if (_copyButton.IsEmpty) return;
+        if (button.IsEmpty) return;
 
-        using (var bg = new SolidBrush(Color.FromArgb(200, 0, 0, 0)))
-        using (var path = RoundedRect(_copyButton, CopyBtnSize / 2))
-            g.FillPath(bg, path);
-
-        var pad = 5;
-        var icon = Rectangle.Inflate(_copyButton, -pad, -pad);
-        using var pen = new Pen(Color.White, 1.6f)
+        var hovered = _hoverControl == (primary ? HoverOpen : HoverCopy);
+        var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+            | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        if (primary)
         {
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-            LineJoin = LineJoin.Round,
-        };
-
-        if (_copyDone)
-        {
-            // Checkmark
-            var x0 = icon.X + icon.Width * 0.15f;
-            var y0 = icon.Y + icon.Height * 0.52f;
-            var x1 = icon.X + icon.Width * 0.40f;
-            var y1 = icon.Y + icon.Height * 0.75f;
-            var x2 = icon.X + icon.Width * 0.85f;
-            var y2 = icon.Y + icon.Height * 0.28f;
-            g.DrawLines(pen, [new PointF(x0, y0), new PointF(x1, y1), new PointF(x2, y2)]);
+            using var fill = new SolidBrush(hovered ? ChromeAccentHover : ChromeAccent);
+            using var path = RoundedRect(button, 4);
+            g.FillPath(fill, path);
+            TextRenderer.DrawText(g, label, _chromeFont, button, Color.White, flags);
             return;
         }
 
-        // Lucide-style copy: back page + front page
-        var back = new RectangleF(
-            icon.X + icon.Width * 0.28f,
-            icon.Y,
-            icon.Width * 0.72f,
-            icon.Height * 0.72f);
-        var front = new RectangleF(
-            icon.X,
-            icon.Y + icon.Height * 0.28f,
-            icon.Width * 0.72f,
-            icon.Height * 0.72f);
-        var r = Math.Max(1.5f, icon.Width * 0.12f);
-        DrawRoundRectStroke(g, pen, back, r);
-        DrawRoundRectStroke(g, pen, front, r);
+        if (hovered)
+        {
+            using var fill = new SolidBrush(ToolbarTransparent ? Color.FromArgb(72, 0, 0, 0) : ChromeHover);
+            using var path = RoundedRect(button, 4);
+            g.FillPath(fill, path);
+        }
+        DrawToolbarLabel(g, label, button, ToolbarTransparent ? Color.White : ChromeText, flags);
     }
 
-    private static void DrawRoundRectStroke(Graphics g, Pen pen, RectangleF bounds, float radius)
-    {
-        using var path = new GraphicsPath();
-        var d = radius * 2;
-        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        g.DrawPath(pen, path);
-    }
+    private int MeasureActionButtonWidth(string label)
+        => MeasureLabelWidth(label) + ActionBtnPadX * 2;
 
     private int MeasureLabelWidth(string label)
     {
@@ -782,23 +1328,28 @@ public sealed class CaptureOverlayForm : Form
         using var bmp = new Bitmap(1, 1);
         using var g = Graphics.FromImage(bmp);
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        var size = g.MeasureString(label, _toggleLabelFont);
-        return Math.Max(36, (int)Math.Ceiling(size.Width) + 2);
+        var size = g.MeasureString(label, _chromeFont);
+        return Math.Max(26, (int)Math.Ceiling(size.Width) + 2);
     }
 
     private int MeasureCompareToggleWidth()
-        => (_compareLabelWidth ??= MeasureLabelWidth(CompareLabel)) + ToggleGap + ToggleW + 8;
+        => GroupPadL + (_compareLabelWidth ??= MeasureLabelWidth(CompareLabel)) + ToggleGap + ToggleW + GroupPadR;
 
-    private void LayoutToolbar(out Rectangle compareToggle, out Rectangle copyButton)
+    private void LayoutToolbar(out Rectangle compareToggle, out Rectangle copyButton, out Rectangle openButton)
     {
         compareToggle = Rectangle.Empty;
         copyButton = Rectangle.Empty;
+        openButton = Rectangle.Empty;
+        _toolbarCard = Rectangle.Empty;
         if (_selection.IsEmpty) return;
 
         var compareW = MeasureCompareToggleWidth();
-        const int gap = 8;
-        var totalW = compareW + gap + CopyBtnSize;
-        var totalH = Math.Max(ToggleH, CopyBtnSize);
+        var copyW = MeasureActionButtonWidth(CopyLabel);
+        var openW = MeasureActionButtonWidth(OpenLabel);
+        const int divW = 1;
+        var totalW = ToolbarPadX + compareW + DividerMargin * 2 + divW
+                     + copyW + ActionBtnGap + openW + ToolbarPadX;
+        const int totalH = ToolbarH;
 
         // 气泡在选区上方时，若锚在气泡底会压住原文（用户截图里的「对比」挡字）。
         // 一律放到选区与气泡两者的下方空隙。
@@ -815,28 +1366,45 @@ public sealed class CaptureOverlayForm : Form
             y = Math.Max(4, stackTop - totalH - ToolbarGap);
 
         var x = Math.Clamp(_selection.X, 4, Math.Max(4, Width - totalW - 4));
-        compareToggle = new Rectangle(x, y + (totalH - ToggleH) / 2, compareW, ToggleH);
-        copyButton = new Rectangle(x + compareW + gap, y + (totalH - CopyBtnSize) / 2, CopyBtnSize, CopyBtnSize);
+        void Place(out Rectangle cmp, out Rectangle cp, out Rectangle op, out Rectangle card)
+        {
+            card = new Rectangle(x, y, totalW, totalH);
+            var innerY = y + (totalH - ActionBtnHeight) / 2;
+            cmp = new Rectangle(x + ToolbarPadX, innerY, compareW, ActionBtnHeight);
+            cp = new Rectangle(cmp.Right + DividerMargin * 2 + divW, innerY, copyW, ActionBtnHeight);
+            op = new Rectangle(cp.Right + ActionBtnGap, innerY, openW, ActionBtnHeight);
+        }
+
+        Place(out compareToggle, out copyButton, out openButton, out var card);
 
         // 最后一道：仍与选区/气泡相交则强制挪到两者下方（或上方兜底）。
-        var bar = Rectangle.Union(compareToggle, copyButton);
         var blocked = _selection;
         if (!_translationCard.IsEmpty)
             blocked = Rectangle.Union(blocked, _translationCard);
-        if (bar.IntersectsWith(blocked))
+        if (card.IntersectsWith(blocked))
         {
             y = stackBottom + ToolbarGap;
             if (y + totalH > Height - 4)
                 y = Math.Max(4, stackTop - totalH - ToolbarGap);
-            compareToggle = new Rectangle(x, y + (totalH - ToggleH) / 2, compareW, ToggleH);
-            copyButton = new Rectangle(x + compareW + gap, y + (totalH - CopyBtnSize) / 2, CopyBtnSize, CopyBtnSize);
+            Place(out compareToggle, out copyButton, out openButton, out card);
         }
+
+        _toolbarCard = card;
     }
+
+    private void LayoutToolbar(out Rectangle compareToggle, out Rectangle copyButton)
+        => LayoutToolbar(out compareToggle, out copyButton, out _);
 
     private static GraphicsPath RoundedRect(Rectangle bounds, int radius)
     {
         var path = new GraphicsPath();
-        var d = radius * 2;
+        var r = Math.Max(0, Math.Min(radius, Math.Min(bounds.Width, bounds.Height) / 2));
+        if (r <= 0)
+        {
+            path.AddRectangle(bounds);
+            return path;
+        }
+        var d = r * 2;
         path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
         path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
         path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
@@ -864,8 +1432,8 @@ public sealed class CaptureOverlayForm : Form
     {
         if (_failed && e.Button == MouseButtons.Left)
         {
-            if (FailureRetry.Contains(e.Location)) RetryFailure();
-            else if (FailureCancel.Contains(e.Location)) Finish(CaptureOverlayResultKind.Cancelled);
+            if (FailureRetryRect().Contains(e.Location)) RetryFailure();
+            else if (FailureCancelRect().Contains(e.Location)) Finish(CaptureOverlayResultKind.Cancelled);
             return;
         }
         if (e.Button == MouseButtons.Right)
@@ -881,10 +1449,15 @@ public sealed class CaptureOverlayForm : Form
 
         if (_showingResult)
         {
-            LayoutToolbar(out _compareToggle, out _copyButton);
+            LayoutToolbar(out _compareToggle, out _copyButton, out _openMainButton);
             if (!_copyButton.IsEmpty && _copyButton.Contains(e.Location))
             {
-                CopyOcrText();
+                CopyTranslationOnly();
+                return;
+            }
+            if (!_openMainButton.IsEmpty && _openMainButton.Contains(e.Location))
+            {
+                OpenInMainWindow();
                 return;
             }
 
@@ -931,6 +1504,15 @@ public sealed class CaptureOverlayForm : Form
         _selection = new Rectangle(e.Location, Size.Empty);
     }
 
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoverControl == HoverNone) return;
+        _hoverControl = HoverNone;
+        if (!_toolbarCard.IsEmpty)
+            Invalidate(InflateRect(_toolbarCard, 12));
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         if (_dragMode == DragMode.MoveSelection)
@@ -965,9 +1547,19 @@ public sealed class CaptureOverlayForm : Form
 
         if (_showingResult && _dragMode == DragMode.None)
         {
-            LayoutToolbar(out _compareToggle, out _copyButton);
-            if ((!_compareToggle.IsEmpty && _compareToggle.Contains(e.Location))
-                || (!_copyButton.IsEmpty && _copyButton.Contains(e.Location)))
+            LayoutToolbar(out _compareToggle, out _copyButton, out _openMainButton);
+            var hover = HoverNone;
+            if (!_compareToggle.IsEmpty && _compareToggle.Contains(e.Location)) hover = HoverCompare;
+            else if (!_copyButton.IsEmpty && _copyButton.Contains(e.Location)) hover = HoverCopy;
+            else if (!_openMainButton.IsEmpty && _openMainButton.Contains(e.Location)) hover = HoverOpen;
+            if (hover != _hoverControl)
+            {
+                _hoverControl = hover;
+                if (!_toolbarCard.IsEmpty)
+                    Invalidate(InflateRect(_toolbarCard, 12));
+            }
+
+            if (hover != HoverNone)
             {
                 Cursor = Cursors.Hand;
                 return;
@@ -994,6 +1586,14 @@ public sealed class CaptureOverlayForm : Form
     {
         const int pad = HandleRadius + 4;
         var dirty = Rectangle.Union(InflateRect(before, pad), InflateRect(after, pad));
+        if (_selecting || _dragMode is DragMode.MoveSelection or DragMode.ResizeSelection)
+        {
+            // Repaint both the old and new pixel-size chip positions (it floats above the selection).
+            var oldBadge = SizeBadgeBounds(before);
+            var newBadge = SizeBadgeBounds(after);
+            if (!oldBadge.IsEmpty) dirty = Rectangle.Union(dirty, InflateRect(oldBadge, 6));
+            if (!newBadge.IsEmpty) dirty = Rectangle.Union(dirty, InflateRect(newBadge, 6));
+        }
         if (_showingResult || _translationCardHeight > 0)
         {
             var band = Math.Max(_translationCardHeight + CardGap + 4, 40);
@@ -1001,9 +1601,9 @@ public sealed class CaptureOverlayForm : Form
             dirty = Rectangle.Union(dirty, new Rectangle(after.X, after.Bottom, Math.Max(1, after.Width), band));
             dirty = Rectangle.Union(dirty, new Rectangle(before.X, before.Y - band, Math.Max(1, before.Width), band));
             dirty = Rectangle.Union(dirty, new Rectangle(after.X, after.Y - band, Math.Max(1, after.Width), band));
-            LayoutToolbar(out var compare, out var copy);
-            dirty = Rectangle.Union(dirty, InflateRect(compare, 4));
-            dirty = Rectangle.Union(dirty, InflateRect(copy, 4));
+            LayoutToolbar(out var compare, out var copy, out var open);
+            if (!_toolbarCard.IsEmpty)
+                dirty = Rectangle.Union(dirty, InflateRect(_toolbarCard, 12));
         }
         dirty.Intersect(ClientRectangle);
         if (!dirty.IsEmpty) Invalidate(dirty);
@@ -1014,7 +1614,72 @@ public sealed class CaptureOverlayForm : Form
         }
     }
 
-    private void CopyOcrText()
+    /// <summary>Toolbar「仅复制译文」: clipboard-only, never opens the main window.</summary>
+    private void CopyTranslationOnly()
+    {
+        var text = _targetText.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+            text = string.Join("\n", _pairs
+                .Select(p => p.Target)
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (string.IsNullOrWhiteSpace(text))
+            text = string.Join("\n", _pairs
+                .Select(p => !string.IsNullOrWhiteSpace(p.Source) ? p.Source : p.Target)
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        text = text.Trim();
+        OcrTextForMain = text;
+        if (text.Length == 0)
+        {
+            ShowToast("没有可复制的译文");
+            return;
+        }
+
+        // Keep the result open on failure so a clipboard-busy error is visible and retryable.
+        var writer = ClipboardWriterForTests ?? TrySetClipboardText;
+        if (!writer(text))
+        {
+            ShowToast("复制失败：剪贴板被占用，请重试");
+            return;
+        }
+
+        // Carry the copied text in the result — the host reports「未识别到文字」when it is null.
+        Result = new CaptureOverlayResult
+        {
+            Kind = CaptureOverlayResultKind.ClipboardDone,
+            ClipboardText = text,
+        };
+        Cursor = Cursors.Default;
+        Cursor.Current = Cursors.Default;
+        Close();
+    }
+
+    private static bool TrySetClipboardText(string text)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                return true;
+            }
+            catch
+            {
+                // Another process may hold the clipboard for a few ms — retry before giving up.
+                if (attempt < 2) Thread.Sleep(50);
+            }
+        }
+        return false;
+    }
+
+    private void ShowToast(string message)
+    {
+        _statusText = message;
+        Invalidate();
+        Update();
+    }
+
+    /// <summary>Toolbar「在主窗口打开」: send source + translation to MainPage without touching the clipboard.</summary>
+    private void OpenInMainWindow()
     {
         // Prefer OCR source; some Youdao regions only fill Target for technical terms.
         var text = string.Join("\n", _pairs
@@ -1023,16 +1688,6 @@ public sealed class CaptureOverlayForm : Form
         if (string.IsNullOrWhiteSpace(text))
             text = _targetText;
         OcrTextForMain = string.IsNullOrWhiteSpace(text) ? "" : text.Trim();
-        if (!string.IsNullOrWhiteSpace(OcrTextForMain))
-        {
-            try { Clipboard.SetText(OcrTextForMain); } catch { /* ignore */ }
-        }
-
-        _copyDone = true;
-        Invalidate(InflateRect(_copyButton, 4));
-        Update();
-        // Copy stays a clipboard action. Host decides whether to also fill the main pane
-        // (and must not force-show a window that was in the tray).
         Finish(CaptureOverlayResultKind.SendToMain);
     }
 
@@ -1101,13 +1756,16 @@ public sealed class CaptureOverlayForm : Form
                 .Where(s => !string.IsNullOrWhiteSpace(s)));
             if (!string.IsNullOrWhiteSpace(text))
             {
-                try
+                var writer = ClipboardWriterForTests ?? TrySetClipboardText;
+                if (writer(text))
                 {
-                    Clipboard.SetText(text);
                     Result = new CaptureOverlayResult { Kind = CaptureOverlayResultKind.ClipboardDone, ClipboardText = text };
                     Close();
                 }
-                catch { /* Keep the result open so the user can retry. */ }
+                else
+                {
+                    ShowToast("复制失败：剪贴板被占用，请重试");
+                }
             }
             e.SuppressKeyPress = true;
             return;
@@ -1135,6 +1793,7 @@ public sealed class CaptureOverlayForm : Form
 
     public void Finish(CaptureOverlayResultKind kind)
     {
+        StopLoadingSpinner();
         Result = new CaptureOverlayResult { Kind = kind };
         Cursor = Cursors.Default;
         Cursor.Current = Cursors.Default;
@@ -1145,22 +1804,20 @@ public sealed class CaptureOverlayForm : Form
     {
         if (disposing)
         {
+            _loadingTimer?.Stop();
+            _loadingTimer?.Dispose();
             _screen.Dispose();
             _dimmed.Dispose();
             _resultImage?.Dispose();
-            _uiFont.Dispose();
+            _chromeFont.Dispose();
+            _captionFont.Dispose();
+            _keycapFont.Dispose();
+            _sizeBadgeFont.Dispose();
             _resultFont.Dispose();
-            _toggleLabelFont.Dispose();
-            _whiteBrush.Dispose();
             _resultText.Dispose();
-            _statusBg.Dispose();
             _handleFill.Dispose();
-            _toggleOnBg.Dispose();
-            _toggleOffBg.Dispose();
-            _toggleThumb.Dispose();
             _accentPen.Dispose();
             _handleOutline.Dispose();
-            _centerFormat.Dispose();
         }
         base.Dispose(disposing);
     }

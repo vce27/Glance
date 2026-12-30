@@ -32,9 +32,8 @@ public partial class App : Application
             Debug.WriteLine("Unhandled: " + e.Exception);
             try
             {
-                var log = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Glance", "crash.log");
+                // Keep logs next to settings (%APPDATA%\com.harukaon.glance\logs) — one place to look.
+                var log = Path.Combine(_services.Store.BaseDir, "logs", "crash.log");
                 Directory.CreateDirectory(Path.GetDirectoryName(log)!);
                 File.AppendAllText(log, $"[{DateTime.Now:o}] {e.Exception}\n\n");
             }
@@ -67,11 +66,26 @@ public partial class App : Application
         var startMinimized = AppServices.ShouldStartMinimized(Environment.GetCommandLineArgs());
 
         var settings = _services.Store.LoadSettings();
-        if (settings.AutoCheckUpdates && _services.Updates.ApplyOnStartupIfReady())
+        if (settings.AutoCheckUpdates)
         {
-            _services.ReleaseSingleInstance();
-            Exit();
-            return;
+            var preparedVersion = _services.Updates.PreparedStartupVersion;
+            if (preparedVersion is not null)
+            {
+                // Only announce after confirming a prepared update exists, and never at
+                // login/autostart (`--minimized`) where a modal would stall startup.
+                if (!startMinimized)
+                {
+                    MessageBoxW(IntPtr.Zero,
+                        $"已下载新版本 {preparedVersion}，正在安装更新，程序将自动重启。",
+                        "Glance 正在更新", 0x40);
+                }
+                if (_services.Updates.ApplyOnStartupIfReady())
+                {
+                    _services.ReleaseSingleInstance();
+                    Exit();
+                    return;
+                }
+            }
         }
         _window = new MainWindow();
         _services.InitializeShell(_window, startMinimized);

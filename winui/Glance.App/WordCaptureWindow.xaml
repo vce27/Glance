@@ -7,6 +7,144 @@
     Title="Glance 划词">
 
     <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.Resources>
+            <!-- 划词卡片操作按钮：原来的 0.55 静默透明度 + 26px 命中区在这个小卡片上太浅太小，改为 0.9 不透明度与 36px 按钮。 -->
+            <Style x:Key="WordCardIconButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Width" Value="36" />
+                <Setter Property="Height" Value="36" />
+                <Setter Property="MinWidth" Value="36" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border
+                                x:Name="RootGrid"
+                                Background="Transparent"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Opacity="0.9">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="0.3" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter
+                                    Padding="{TemplateBinding Padding}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="WordCardFavoriteButtonStyle" TargetType="ToggleButton">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Width" Value="36" />
+                <Setter Property="Height" Value="36" />
+                <Setter Property="MinWidth" Value="36" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="CornerRadius" Value="18" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border
+                                x:Name="RootGrid"
+                                Background="Transparent"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                Opacity="0.9">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="0.3" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Checked">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{StaticResource GlanceAccentBrush}" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="{StaticResource GlanceWhiteBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedPointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="1" />
+                                                <Setter Target="RootGrid.Background" Value="{StaticResource GlanceAccentBrush}" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="{StaticResource GlanceWhiteBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedPressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="0.9" />
+                                                <Setter Target="RootGrid.Background" Value="{StaticResource GlanceAccentBrush}" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="{StaticResource GlanceWhiteBrush}" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedDisabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Opacity" Value="0.3" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter
+                                    x:Name="ContentPresenter"
+                                    Padding="{TemplateBinding Padding}"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </Grid.Resources>
         <Border
             x:Name="PanelBorder"
             Margin="1"
@@ -35,44 +173,40 @@
                         x:Name="CopyButton"
                         Grid.Column="1"
                         Click="OnCopyClick"
-                        Style="{StaticResource GlancePaneActionButtonStyle}"
+                        Style="{StaticResource WordCardIconButtonStyle}"
                         ToolTipService.ToolTip="复制释义"
-                        Width="26" Height="26" Padding="0"
                         VerticalAlignment="Top">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="11" Glyph="&#xE8C8;" />
+                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="16" Glyph="&#xE8C8;" />
                     </Button>
                     <ToggleButton
                         x:Name="FavoriteButton"
                         Grid.Column="2"
                         Click="OnFavoriteClick"
-                        Style="{StaticResource GlanceFavoriteToggleStyle}"
+                        Style="{StaticResource WordCardFavoriteButtonStyle}"
                         ToolTipService.ToolTip="加入生词本"
-                        Width="26" Height="26" Padding="0"
                         VerticalAlignment="Top">
                         <FontIcon
                             x:Name="FavoriteIcon"
                             FontFamily="Segoe Fluent Icons"
-                            FontSize="12"
+                            FontSize="16"
                             Glyph="&#xE734;" />
                     </ToggleButton>
                     <Button
                         x:Name="PinButton"
                         Grid.Column="3"
                         Click="OnPinClick"
-                        Style="{StaticResource GlancePaneActionButtonStyle}"
+                        Style="{StaticResource WordCardIconButtonStyle}"
                         ToolTipService.ToolTip="钉住弹窗"
-                        Width="26" Height="26" Padding="0"
                         VerticalAlignment="Top">
-                        <FontIcon x:Name="PinIcon" FontFamily="Segoe Fluent Icons" FontSize="11" Glyph="&#xE840;" />
+                        <FontIcon x:Name="PinIcon" FontFamily="Segoe Fluent Icons" FontSize="16" Glyph="&#xE840;" />
                     </Button>
                     <Button
                         Grid.Column="4"
                         Click="OnCloseClick"
-                        Style="{StaticResource GlancePaneActionButtonStyle}"
+                        Style="{StaticResource WordCardIconButtonStyle}"
                         ToolTipService.ToolTip="关闭"
-                        Width="26" Height="26" Padding="0"
                         VerticalAlignment="Top">
-                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="10" Glyph="&#xE711;" />
+                        <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE711;" />
                     </Button>
                 </Grid>
 
@@ -83,10 +217,10 @@
                         <TextBlock x:Name="UkPhoneText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
                         <Button
                             Click="OnSpeakUkClick"
-                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            Style="{StaticResource WordCardIconButtonStyle}"
                             ToolTipService.ToolTip="英音"
-                            Width="28" Height="28" Padding="0">
-                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                            Width="32" Height="32" MinWidth="32" MinHeight="32">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE767;" />
                         </Button>
                     </StackPanel>
                     <StackPanel x:Name="UsRow" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
@@ -94,20 +228,20 @@
                         <TextBlock x:Name="UsPhoneText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
                         <Button
                             Click="OnSpeakUsClick"
-                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            Style="{StaticResource WordCardIconButtonStyle}"
                             ToolTipService.ToolTip="美音"
-                            Width="28" Height="28" Padding="0">
-                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                            Width="32" Height="32" MinWidth="32" MinHeight="32">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE767;" />
                         </Button>
                     </StackPanel>
                     <StackPanel x:Name="SinglePhoneRow" Orientation="Horizontal" Spacing="2" Visibility="Collapsed">
                         <TextBlock x:Name="PhoneticText" VerticalAlignment="Center" FontSize="11" Opacity="0.85" />
                         <Button
                             Click="OnSpeakHeadClick"
-                            Style="{StaticResource GlancePaneActionButtonStyle}"
+                            Style="{StaticResource WordCardIconButtonStyle}"
                             ToolTipService.ToolTip="朗读"
-                            Width="28" Height="28" Padding="0">
-                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="14" Glyph="&#xE767;" />
+                            Width="32" Height="32" MinWidth="32" MinHeight="32">
+                            <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="&#xE767;" />
                         </Button>
                     </StackPanel>
                 </StackPanel>

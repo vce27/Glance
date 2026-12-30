@@ -17,7 +17,8 @@ public sealed class TtsPlayer : IDisposable
 {
     private readonly MediaPlayer _player = new();
     private readonly SpeechSynthesizer _synth = new();
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2.5) };
+    /// <summary>Follows the user's proxy settings (same policy as translation/OCR).</summary>
+    private readonly ProxiedHttp _http = new();
     private IRandomAccessStream? _stream;
     private int _generation;
     private volatile bool _disposed;
@@ -51,7 +52,10 @@ public sealed class TtsPlayer : IDisposable
         StopPlayback();
 
         ct.ThrowIfCancellationRequested();
-        var mp3 = await YoudaoVoice.TryDownloadAsync(text, _http, youdaoType, ct);
+        var http = _http.Get(
+            AppServices.Current?.Store.LoadSettings() ?? new TranslatorSettings(),
+            configure: client => client.Timeout = TimeSpan.FromSeconds(2.5));
+        var mp3 = await YoudaoVoice.TryDownloadAsync(text, http, youdaoType, ct);
         if (_disposed || gen != Volatile.Read(ref _generation)) return;
 
         if (mp3 is { Length: > 0 })
@@ -121,6 +125,6 @@ public sealed class TtsPlayer : IDisposable
         StopPlayback();
         _player.Dispose();
         _synth.Dispose();
-        _http.Dispose();
+        // ProxiedHttp clients are intentionally not disposed (in-flight requests may share them).
     }
 }

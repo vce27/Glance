@@ -40,7 +40,7 @@
                     Opacity="0.65"
                     FontSize="12"
                     TextWrapping="Wrap"
-                    Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。" />
+                    Text="对齐有道三种方式。纯终端不发 Ctrl+C，改用屏幕识字。选中文字后最多可查 40 个字，超出会提示；若要翻译整段，请用截屏翻译。" />
             </StackPanel>
             </StackPanel>
             </Expander>
@@ -70,6 +70,10 @@
                 <PasswordBox x:Name="LlmApiKeyBox" Header="API Key" PasswordChanged="OnLlmApiKeyChanged" />
                 <TextBox x:Name="LlmModelBox" Header="Model" LostFocus="OnFieldCommit" />
             </StackPanel>
+            <StackPanel Spacing="4">
+                <Button x:Name="TestConnectionButton" Content="测试连接" Click="OnTestConnectionClick" />
+                <TextBlock x:Name="TestConnectionText" FontSize="12" Opacity="0.75" TextWrapping="Wrap" />
+            </StackPanel>
             </StackPanel>
             </Expander>
 
@@ -98,6 +102,29 @@
                 OffContent="关"
                 OnContent="开"
                 Toggled="OnToggle" />
+            <TextBlock Text="截屏工具条背景" />
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <RadioButton
+                    x:Name="ToolbarOpaque"
+                    Content="不透明"
+                    GroupName="ToolbarOpacity"
+                    Checked="OnToolbarOpacityChanged" />
+                <RadioButton
+                    x:Name="ToolbarTranslucent"
+                    Content="半透明"
+                    GroupName="ToolbarOpacity"
+                    Checked="OnToolbarOpacityChanged" />
+                <RadioButton
+                    x:Name="ToolbarTransparent"
+                    Content="透明"
+                    GroupName="ToolbarOpacity"
+                    Checked="OnToolbarOpacityChanged" />
+            </StackPanel>
+            <TextBlock
+                Opacity="0.65"
+                FontSize="12"
+                TextWrapping="Wrap"
+                Text="截屏结果工具条（对比 / 仅复制译文 / 在主窗口打开）的背景样式；透明时仅保留文字与按钮。" />
             <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
                        Text="截图选区会发送至有道进行识别和翻译。选择 Bing 或 AI 润色时，识别出的文字会发送至对应服务。" />
 
@@ -109,7 +136,7 @@
                     <TextBlock FontWeight="SemiBold" Text="应用更新" />
                     <ToggleSwitch x:Name="AutoUpdateSwitch" Header="自动更新"
                                   OffContent="关" OnContent="开" Toggled="OnToggle" />
-                    <TextBlock FontSize="12" Opacity="0.65" TextWrapping="Wrap"
+                    <TextBlock x:Name="AutoUpdateHint" FontSize="12" Opacity="0.65" TextWrapping="Wrap"
                                Text="在后台下载，退出 Glance 后自动安装。" />
                     <TextBlock x:Name="UpdateStatusText" Opacity="0.85" TextWrapping="Wrap" />
                     <ProgressBar x:Name="UpdateProgressBar" Minimum="0" Maximum="100"
@@ -165,6 +192,9 @@
 
             </StackPanel>
             </Expander>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="ResetDefaultsButton" Content="恢复默认设置" Click="OnResetDefaultsClick" />
+            </StackPanel>
             <TextBlock x:Name="StatusText" Opacity="0.7" TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>

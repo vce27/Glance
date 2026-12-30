@@ -18,3 +18,10 @@ winui/publish/
 # Offline MT pack build artifacts (large ONNX models)
 packaging/offline-mt/staging/
 packaging/offline-mt/*.zip
+
+# Build/package outputs (Velopack artifacts, local publish folders, setup builder)
+/artifacts/
+/publish/
+packaging/**/bin/
+packaging/**/obj/
+.DS_Store

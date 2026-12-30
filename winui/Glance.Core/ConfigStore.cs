@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -18,6 +19,7 @@ public sealed class ConfigStore
     private readonly string _baseDir;
     private readonly string _settingsFile;
     private readonly object _gate = new();
+    private string? _loadWarning;
 
     public ConfigStore()
         : this(Path.Combine(
@@ -34,6 +36,15 @@ public sealed class ConfigStore
     }
 
     public string BaseDir => _baseDir;
+
+    /// <summary>
+    /// Warning from the most recent recovery (corrupt file / unreadable fields), shown to the
+    /// user once. Sticky until <see cref="ConsumeLoadWarning"/> is called.
+    /// </summary>
+    public string? LastLoadWarning => Volatile.Read(ref _loadWarning);
+
+    /// <summary>Returns the pending settings-recovery warning (if any) and clears it.</summary>
+    public string? ConsumeLoadWarning() => Interlocked.Exchange(ref _loadWarning, null);
 
     public TranslatorSettings LoadSettings()
     {
@@ -67,45 +78,105 @@ public sealed class ConfigStore
             return CloneWithPlainSecrets(fresh);
         }
 
-        var json = File.ReadAllText(_settingsFile);
+        string json;
         try
         {
-            return ParseSettings(json);
+            json = File.ReadAllText(_settingsFile);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Corrupt / truncated / unreadable — quarantine and start clean.
-            try
-            {
-                var bak = _settingsFile + ".corrupt-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                File.Copy(_settingsFile, bak, overwrite: true);
-            }
-            catch { /* ignore */ }
+            // Unreadable (locked/permission) — keep in-memory defaults without touching the file.
+            Volatile.Write(ref _loadWarning, $"无法读取设置文件（{ex.Message}），本次使用默认设置。");
+            return new TranslatorSettings();
+        }
+
+        List<string> dropped;
+        TranslatorSettings settings;
+        try
+        {
+            settings = ParseSettings(json, out dropped);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            // Corrupt / truncated / not a JSON object — quarantine a copy and start clean.
+            var backup = BackupCorrupt();
             var fallback = new TranslatorSettings();
-            SaveUnlocked(fallback);
+            try { SaveUnlocked(fallback); } catch (IOException) { /* keep using in-memory defaults */ }
+            Volatile.Write(ref _loadWarning,
+                "设置文件已损坏，已恢复为默认设置" + (backup is null ? "。" : $"（原文件备份：{backup}）。"));
             return CloneWithPlainSecrets(fallback);
         }
+
+        if (dropped.Count > 0)
+        {
+            // Drop only the unreadable fields (unknown enum values, wrong types) — keep every
+            // other setting (hotkeys, proxy, API key) instead of wiping the whole file.
+            var backup = BackupCorrupt();
+            try
+            {
+                SaveUnlocked(settings);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Normalized write failed; keep the in-memory settings and the backup intact.
+                _ = backup;
+            }
+            Volatile.Write(ref _loadWarning,
+                $"设置文件中有 {dropped.Count} 项无法识别（{string.Join("、", dropped)}），已恢复为默认值；其他设置已保留"
+                + (backup is null ? "。" : $"（原文件备份：{backup}）。"));
+        }
+
+        return CloneWithPlainSecrets(settings);
     }
 
-    private TranslatorSettings ParseSettings(string json)
+    private string? BackupCorrupt()
     {
         try
         {
-            var settings = JsonSerializer.Deserialize<TranslatorSettings>(json, JsonOptions)
-                           ?? new TranslatorSettings();
-            return CloneWithPlainSecrets(settings);
+            var bak = _settingsFile + ".corrupt-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            File.Copy(_settingsFile, bak, overwrite: true);
+            return bak;
         }
-        catch (JsonException)
+        catch
         {
-            // Old builds stored removed engines (google/microsoft/offline/…). Coerce to Bing and retry.
-            var node = JsonNode.Parse(json)
-                       ?? throw new JsonException("settings.json is not JSON");
-            if (node is JsonObject obj)
-                obj["textTranslateEngine"] = "bing";
-            var settings = JsonSerializer.Deserialize<TranslatorSettings>(node.ToJsonString(), JsonOptions)
-                           ?? new TranslatorSettings();
-            return CloneWithPlainSecrets(settings);
+            return null;
         }
+    }
+
+    /// <summary>
+    /// Deserialize field by field so one bad value (e.g. a removed enum engine or a wrong
+    /// type) doesn't wipe every other setting. Offending fields are reported in <paramref name="dropped"/>.
+    /// </summary>
+    private static TranslatorSettings ParseSettings(string json, out List<string> dropped)
+    {
+        dropped = [];
+        var node = JsonNode.Parse(json);
+        if (node is not JsonObject obj)
+            throw new JsonException("settings.json root is not an object");
+
+        var clean = new JsonObject();
+        foreach (var (name, value) in obj)
+        {
+            if (value is null) continue;
+            var prop = typeof(TranslatorSettings).GetProperty(
+                name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (prop?.CanWrite != true) continue; // unknown / read-only field → default
+
+            try
+            {
+                // Validate through the real serializer so enums and nested types must match.
+                var validated = JsonSerializer.Deserialize(value, prop.PropertyType, JsonOptions);
+                if (validated is not null)
+                    clean[prop.Name] = JsonSerializer.SerializeToNode(validated, prop.PropertyType, JsonOptions);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+            {
+                dropped.Add(name);
+            }
+        }
+
+        var settings = clean.Deserialize<TranslatorSettings>(JsonOptions) ?? new TranslatorSettings();
+        return settings;
     }
 
     private void SaveUnlocked(TranslatorSettings settings)
@@ -121,6 +192,7 @@ public sealed class ConfigStore
     /// <summary>In-memory settings always hold plaintext API keys.</summary>
     private static TranslatorSettings CloneWithPlainSecrets(TranslatorSettings s)
     {
+        s.LlmConfig ??= new LlmConfig();
         s.LlmConfig.ApiKey = SecretStore.Unprotect(s.LlmConfig.ApiKey);
         return s;
     }
@@ -132,7 +204,8 @@ public sealed class ConfigStore
         var copy = JsonSerializer.Deserialize<TranslatorSettings>(
                        JsonSerializer.Serialize(s, JsonOptions), JsonOptions)
                    ?? new TranslatorSettings();
-        copy.LlmConfig.ApiKey = SecretStore.Protect(s.LlmConfig.ApiKey);
+        copy.LlmConfig ??= new LlmConfig();
+        copy.LlmConfig.ApiKey = SecretStore.Protect(s.LlmConfig?.ApiKey ?? "");
         return copy;
     }
 }

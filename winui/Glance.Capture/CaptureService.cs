@@ -60,11 +60,12 @@ public sealed class CaptureService
             {
                 Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
                 var settings = _store.LoadSettings();
-                var monitor = MonitorCapture.FindCursorMonitor();
-                var snapshot = MonitorCapture.CaptureMonitor(monitor);
+                // Cover the whole virtual desktop so a selection can start on one monitor and end on another.
+                var snapshot = MonitorCapture.CaptureVirtualDesktop();
 
                 using var overlay = new CaptureOverlayForm(snapshot);
                 overlay.ShowCompareOverlay = settings.ShowCompareOverlay;
+                overlay.ToolbarOpacity = settings.ToolbarOpacity;
                 overlay.CompareOverlayChanged += show =>
                 {
                     try
@@ -99,9 +100,10 @@ public sealed class CaptureService
                     }
 
                     var sel = overlay.Result.Selection;
+                    // Overlay client coordinates map 1:1 onto the virtual-desktop snapshot bitmap.
                     var png = MonitorCapture.CropToPng(snapshot.Bitmap, sel);
 
-                    overlay.ShowLoading(mode == CaptureMode.CopyText ? "识别中… Esc 取消" : "识别并翻译中… Esc 取消");
+                    overlay.ShowLoading(mode == CaptureMode.CopyText ? "识别中…" : "识别并翻译中…");
                     Application.DoEvents();
 
                     TranslationResponse response;
@@ -183,9 +185,12 @@ public sealed class CaptureService
 
                     if (overlay.Result?.Kind == CaptureOverlayResultKind.ClipboardDone)
                     {
+                        // Overlay may close before carrying text (older paths) — fall back to OcrTextForMain.
+                        var copied = overlay.Result?.ClipboardText;
+                        if (string.IsNullOrWhiteSpace(copied)) copied = overlay.OcrTextForMain;
                         tcs.TrySetResult(new CaptureSessionResult
                         {
-                            CopiedText = overlay.Result.ClipboardText,
+                            CopiedText = copied,
                             ClipboardOnly = true,
                         });
                         return;
@@ -299,7 +304,10 @@ public sealed class CaptureService
         overlay.ShowTranslatedResult(DecodeImagePayload(ocr.RenderedImageBase64), ocr.Pairs);
         Application.DoEvents();
 
-        if (ocr.Pairs.Count == 0 || CaptureTranslationPolish.ShouldSkipPolish(ocr.Pairs))
+        // 有道返回了可用的整图排版（原图版式 + 译文）时，以它为准：再润色会让文字和
+        // 版式图对不上，还得逐框重绘（换行/按钮/图标都会走样）。只有排版图不可用时
+        // 才落到逐框文字重绘 + Bing/LLM 润色。
+        if (ocr.Pairs.Count == 0 || overlay.HasUsableLayoutImage || CaptureTranslationPolish.ShouldSkipPolish(ocr.Pairs))
             return ocr;
 
         using var polishTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
@@ -353,8 +361,9 @@ public sealed class CaptureService
             var tasks = new Task<string?>[ocr.Pairs.Count];
             for (var i = 0; i < ocr.Pairs.Count; i++)
             {
-                var src = ocr.Pairs[i].Source;
-                tasks[i] = string.IsNullOrWhiteSpace(src)
+                var pair = ocr.Pairs[i];
+                var src = pair.Source;
+                tasks[i] = string.IsNullOrWhiteSpace(src) || !CaptureTranslationPolish.ShouldPolishRegion(pair)
                     ? Task.FromResult<string?>(null)
                     : TranslateRegion(src);
             }

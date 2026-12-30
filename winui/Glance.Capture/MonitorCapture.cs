@@ -15,6 +15,21 @@ public static class MonitorCapture
     public static Rectangle FindCursorMonitor()
         => Screen.FromPoint(Cursor.Position).Bounds;
 
+    /// <summary>Bounding rectangle of all screens (may have negative X/Y origins).</summary>
+    public static Rectangle VirtualDesktopBounds()
+    {
+        var all = Screen.AllScreens;
+        if (all.Length == 0) return Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1, 1);
+        var bounds = Rectangle.Empty;
+        foreach (var screen in all)
+            bounds = bounds.IsEmpty ? screen.Bounds : Rectangle.Union(bounds, screen.Bounds);
+        return bounds;
+    }
+
+    /// <summary>Grab every screen into one bitmap (used by the multi-monitor capture overlay).</summary>
+    public static MonitorSnapshot CaptureVirtualDesktop()
+        => CaptureMonitor(VirtualDesktopBounds());
+
     public static MonitorSnapshot CaptureMonitor(Rectangle monitor)
     {
         var bmp = new Bitmap(monitor.Width, monitor.Height, PixelFormat.Format32bppArgb);

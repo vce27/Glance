@@ -77,6 +77,12 @@ public class CoreSafetyTests
             var loaded = store.LoadSettings();
             Assert.NotNull(loaded);
             Assert.Equal("auto", loaded.FromLang);
+            // Corrupt file is backed up and the user is told instead of silently losing settings.
+            Assert.Single(Directory.GetFiles(dir, "settings.json.corrupt-*"));
+            var warning = store.ConsumeLoadWarning();
+            Assert.NotNull(warning);
+            Assert.Contains("损坏", warning);
+            Assert.Null(store.LastLoadWarning);
 
             loaded.Hotkey = "Ctrl+Alt+G";
             loaded.LlmConfig.ApiKey = "sk-test-key";
@@ -89,6 +95,92 @@ public class CoreSafetyTests
             var again = store.LoadSettings();
             Assert.Equal("Ctrl+Alt+G", again.Hotkey);
             Assert.Equal("sk-test-key", again.LlmConfig.ApiKey);
+            Assert.Null(store.LastLoadWarning);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_drops_only_invalid_fields_and_keeps_the_rest()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "glance-config-salvage-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "settings.json"), """
+            {
+              "hotkey": "Ctrl+Alt+K",
+              "copyHotkey": "Ctrl+Alt+L",
+              "proxyMode": "bogus-mode",
+              "textTranslateEngine": "google",
+              "customProxy": "http://127.0.0.1:7890",
+              "autoCheckUpdates": false,
+              "llmConfig": { "baseUrl": "https://example.test/v1", "apiKey": "dpapi:ignored", "model": "m1" }
+            }
+            """);
+            var store = new ConfigStore(dir);
+            var loaded = store.LoadSettings();
+
+            // Valid fields survive; only the unreadable ones fall back to defaults.
+            Assert.Equal("Ctrl+Alt+K", loaded.Hotkey);
+            Assert.Equal("Ctrl+Alt+L", loaded.CopyHotkey);
+            Assert.Equal("http://127.0.0.1:7890", loaded.CustomProxy);
+            Assert.False(loaded.AutoCheckUpdates);
+            Assert.Equal("https://example.test/v1", loaded.LlmConfig.BaseUrl);
+            Assert.Equal("m1", loaded.LlmConfig.Model);
+            Assert.Equal(ProxyMode.System, loaded.ProxyMode);
+            Assert.Equal(TextTranslateEngine.Bing, loaded.TextTranslateEngine);
+
+            var warning = store.ConsumeLoadWarning();
+            Assert.NotNull(warning);
+            Assert.Contains("proxyMode", warning);
+            Assert.Contains("textTranslateEngine", warning);
+            Assert.Single(Directory.GetFiles(dir, "settings.json.corrupt-*"));
+
+            // Cleaned file was rewritten, so the next load is warning-free and keeps the data.
+            var again = store.LoadSettings();
+            Assert.Equal("Ctrl+Alt+K", again.Hotkey);
+            Assert.Equal(ProxyMode.System, again.ProxyMode);
+            Assert.Null(store.LastLoadWarning);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    [Fact]
+    public void ConfigStore_roundtrips_toolbar_opacity_and_drops_invalid_value()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "glance-config-opacity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new ConfigStore(dir);
+            var settings = store.LoadSettings();
+            Assert.Equal(OverlayToolbarOpacity.Opaque, settings.ToolbarOpacity);
+
+            settings.ToolbarOpacity = OverlayToolbarOpacity.Translucent;
+            store.SaveSettings(settings);
+            Assert.Equal(OverlayToolbarOpacity.Translucent, store.LoadSettings().ToolbarOpacity);
+            Assert.Contains("\"toolbarOpacity\": \"translucent\"",
+                File.ReadAllText(Path.Combine(dir, "settings.json")), StringComparison.Ordinal);
+
+            File.WriteAllText(Path.Combine(dir, "settings.json"), """
+            {
+              "hotkey": "Ctrl+Alt+K",
+              "toolbarOpacity": "glass"
+            }
+            """);
+            var recovered = store.LoadSettings();
+            Assert.Equal("Ctrl+Alt+K", recovered.Hotkey);
+            Assert.Equal(OverlayToolbarOpacity.Opaque, recovered.ToolbarOpacity);
+            var warning = store.ConsumeLoadWarning();
+            Assert.NotNull(warning);
+            Assert.Contains("toolbarOpacity", warning);
         }
         finally
         {

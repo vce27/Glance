@@ -62,6 +62,9 @@ internal sealed class WordCaptureService : IDisposable
 
     public event Action<string, int, int>? SelectionCaptured;
 
+    /// <summary>选区文字超过查词长度上限被忽略时触发，参数为实际字符数。</summary>
+    public event Action<int>? SelectionTooLong;
+
     /// <summary>Any left-button down while capture is enabled (for dismissing the popup).</summary>
     public event Action<int, int>? PointerDown;
 
@@ -342,7 +345,12 @@ internal sealed class WordCaptureService : IDisposable
     private void FireIfValid(string text, int screenX, int screenY)
     {
         text = Normalize(text);
-        if (text.Length is 0 or > MaxChars) return;
+        if (text.Length == 0) return;
+        if (text.Length > MaxChars)
+        {
+            SelectionTooLong?.Invoke(text.Length);
+            return;
+        }
         // OCR may return a short phrase — take the first token if the whole line fails WordLike.
         if (!WordLike.IsMatch(text) && !LooksChinese(text))
         {

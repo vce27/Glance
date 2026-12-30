@@ -21,6 +21,14 @@ public enum WordCaptureMode
     DoubleCtrl = 2,
 }
 
+/// <summary>截屏结果工具条背景：不透明（WinUI 卡片）/ 半透明 / 透明（仅悬浮控件）。</summary>
+public enum OverlayToolbarOpacity
+{
+    Opaque = 0,
+    Translucent = 1,
+    Transparent = 2,
+}
+
 public sealed class LlmConfig
 {
     public string BaseUrl { get; set; } = "https://api.openai.com/v1/chat/completions";
@@ -51,6 +59,8 @@ public sealed class TranslatorSettings
     /// <summary>Show translation compare card under the screenshot selection.</summary>
     /// <summary>对比开：原文+有道同款白气泡（同高/同墨色）；关：选区内原地换字。默认关。</summary>
     public bool ShowCompareOverlay { get; set; } = false;
+    /// <summary>截屏结果工具条背景样式（不透明 / 半透明 / 透明）。</summary>
+    public OverlayToolbarOpacity ToolbarOpacity { get; set; } = OverlayToolbarOpacity.Opaque;
     /// <summary>Select text in other apps to show a dictionary popup (划词取词).</summary>
     public bool WordCaptureEnabled { get; set; } = true;
     /// <summary>How划词 results appear after a selection.</summary>

@@ -13,6 +13,29 @@ internal static class CaptureTranslationPolish
     /// </summary>
     public const int SkipPolishMaxSourceChars = 120;
 
+    /// <summary>
+    /// 逐区域润色只翻「像句子」的长文本（≥24 字符）。图标 OCR 噪声（"L"）、短按钮/标题
+    /// 保留有道译文：Bing 会把 "Hermes" 当成品牌「爱马仕」，把 "L" 翻成莫名其妙的字。
+    /// </summary>
+    public const int MinPolishRegionSourceChars = 24;
+
+    public static bool ShouldPolishRegion(TranslationPair p)
+    {
+        var src = (p.Source ?? "").Trim();
+        if (src.Length == 0) return false;
+        var tgt = (p.Target ?? "").Trim();
+        var letters = 0;
+        foreach (var ch in src)
+        {
+            if (char.IsLetter(ch)) letters++;
+        }
+        // Missing target must be filled even for short labels.
+        if (tgt.Length == 0) return letters >= 2;
+        // Icon misread as a letter and returned unchanged — never send to MT.
+        if (string.Equals(src, tgt, StringComparison.OrdinalIgnoreCase)) return false;
+        return src.Length >= MinPolishRegionSourceChars && letters >= 4;
+    }
+
     public static bool ShouldSkipPolish(IReadOnlyList<TranslationPair> pairs)
     {
         if (pairs.Count == 0) return true;

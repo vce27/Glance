@@ -213,6 +213,115 @@ public class NativeTextReplaceTests
     }
 
     [Fact]
+    public void ResolveRegions_skips_icon_pairs_where_target_equals_source()
+    {
+        var sel = new Rectangle(0, 0, 200, 100);
+        var regions = NativeTextReplace.ResolveRegions(sel,
+        [
+            new TranslationPair
+            {
+                Source = "L", Target = "L",
+                Bounds = new TranslationBounds { X = 10, Y = 10, Width = 12, Height = 12 },
+            },
+            new TranslationPair
+            {
+                Source = "Hermes couldn't start", Target = "赫尔墨斯无法启动",
+                Bounds = new TranslationBounds { X = 30, Y = 10, Width = 120, Height = 18 },
+            },
+        ], "");
+
+        var r = Assert.Single(regions);
+        Assert.Equal("赫尔墨斯无法启动", r.Text);
+        Assert.Equal(new Rectangle(30, 10, 120, 18), r.Box);
+
+        Assert.Empty(NativeTextReplace.ResolveRegions(sel,
+        [
+            new TranslationPair
+            {
+                Source = "L", Target = "L",
+                Bounds = new TranslationBounds { X = 10, Y = 10, Width = 12, Height = 12 },
+            },
+        ], "L"));
+    }
+
+    [Fact]
+    public void Long_translation_wraps_inside_box_instead_of_clipping_one_line()
+    {
+        TestSource.RunSta(() =>
+        {
+            using var screen = new Bitmap(300, 160);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.White);
+            using var result = (Bitmap)screen.Clone();
+            using var g2 = Graphics.FromImage(result);
+            using var family = new FontFamily("Microsoft YaHei UI");
+            var selection = new Rectangle(0, 0, 300, 160);
+            var box = new Rectangle(20, 20, 200, 44);
+            TranslationPair[] pairs =
+            [
+                new()
+                {
+                    Source = "Hermes' background service didn't come up.",
+                    Target = "赫尔墨斯的后台服务未启动。请尝试以下恢复步骤。",
+                    Bounds = new TranslationBounds { X = 20, Y = 20, Width = 200, Height = 44 },
+                },
+                new() { Source = "Retry", Target = "重试", Bounds = new TranslationBounds { X = 20, Y = 120, Width = 36, Height = 15 } },
+                new() { Source = "Open logs", Target = "打开日志", Bounds = new TranslationBounds { X = 80, Y = 120, Width = 67, Height = 15 } },
+                new() { Source = "Title", Target = "赫尔墨斯无法启动", Bounds = new TranslationBounds { X = 20, Y = 90, Width = 160, Height = 17 } },
+            ];
+            Assert.True(NativeTextReplace.TryPaint(g2, screen, selection, pairs, "", family));
+
+            int DarkInBand(int top, int bottom)
+            {
+                var n = 0;
+                for (var y = top; y < bottom; y++)
+                for (var x = box.Left; x < box.Right; x++)
+                    if (NativeTextReplace.Luma(result.GetPixel(x, y)) < 0.4f) n++;
+                return n;
+            }
+            Assert.True(DarkInBand(box.Top, box.Top + 20) > 20, "first wrapped line missing");
+            // Old code chose SingleLine when the wrapped height fit the box, clipping everything into one row.
+            Assert.True(DarkInBand(box.Top + 20, box.Top + 44) > 20, "long translation stayed on a single clipped line");
+            var overflow = 0;
+            for (var y = box.Top; y < box.Top + 44; y++)
+            for (var x = box.Right + 4; x < result.Width; x++)
+                if (NativeTextReplace.Luma(result.GetPixel(x, y)) < 0.4f) overflow++;
+            Assert.Equal(0, overflow);
+        });
+    }
+
+    [Fact]
+    public void SampleBackground_keeps_colored_button_fill_inside_small_selection()
+    {
+        using var bmp = new Bitmap(300, 120, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.White);
+            using var blue = new SolidBrush(Color.FromArgb(88, 166, 255));
+            g.FillRectangle(blue, new Rectangle(20, 30, 90, 34));
+            using var white = new SolidBrush(Color.White);
+            g.FillRectangle(white, new Rectangle(46, 42, 34, 12)); // fake label glyphs on the button
+        }
+
+        var selection = new Rectangle(10, 20, 220, 80);
+        var box = new Rectangle(46, 42, 34, 12);
+        var bg = NativeTextReplace.SampleBackground(bmp, selection, box);
+        Assert.True(bg.B > bg.R + 80 && bg.G > bg.R + 40, $"expected the button fill, got {bg}");
+    }
+
+    [Fact]
+    public void EnsureContrast_keeps_light_ink_on_blue_button()
+    {
+        var bg = Color.FromArgb(88, 166, 255);
+        var fg = Color.FromArgb(245, 250, 255);
+        var outC = NativeTextReplace.EnsureContrast(fg, bg);
+        Assert.True(NativeTextReplace.Luma(outC) > 0.8f, $"white button label must stay light, got {outC}");
+    }
+
+    [Fact]
+    public void Contrasting_medium_blue_button_uses_white_ink()
+        => Assert.Equal(Color.White, NativeTextReplace.Contrasting(Color.FromArgb(88, 166, 255)));
+
+    [Fact]
     public void EnsureContrast_boosts_washed_gray_on_white()
     {
         var fg = NativeTextReplace.EnsureContrast(Color.FromArgb(180, 180, 180), Color.White);

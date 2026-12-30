@@ -12,6 +12,25 @@ public class CaptureTranslationPolishTests
     // ── PreferPerRegion ──────────────────────────────────────
 
     [Fact]
+    public void ShouldPolishRegion_only_polishes_sentence_like_regions()
+    {
+        // Icon misread as "L" and returned unchanged — must never go to MT.
+        Assert.False(CaptureTranslationPolish.ShouldPolishRegion(new TranslationPair { Source = "L", Target = "L" }));
+        // Short title/labels keep Youdao's wording (Bing turned Hermes into 爱马仕).
+        Assert.False(CaptureTranslationPolish.ShouldPolishRegion(
+            new TranslationPair { Source = "Hermes couldn't start", Target = "赫尔墨斯无法启动" }));
+        Assert.False(CaptureTranslationPolish.ShouldPolishRegion(new TranslationPair { Source = "Retry", Target = "重试" }));
+        // Long paragraphs still polish.
+        Assert.True(CaptureTranslationPolish.ShouldPolishRegion(new TranslationPair
+        {
+            Source = "Hermes' background service didn't come up. Try one of the recovery steps below.",
+            Target = "赫尔墨斯的后台服务未启动。请尝试以下其中一个恢复步骤。",
+        }));
+        // Missing target must be filled even for short text.
+        Assert.True(CaptureTranslationPolish.ShouldPolishRegion(new TranslationPair { Source = "Go", Target = "" }));
+    }
+
+    [Fact]
     public void ShouldSkipPolish_short_ui_with_youdao_target()
     {
         Assert.True(CaptureTranslationPolish.ShouldSkipPolish(

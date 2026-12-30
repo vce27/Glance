@@ -23,7 +23,7 @@ public sealed partial class WordCaptureWindow : Window
     private const int SwShowNoActivate = 4;
 
     private readonly TtsPlayer _tts = new();
-    private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(14) };
+    private readonly DispatcherTimer _autoHide = new() { Interval = TimeSpan.FromSeconds(28) };
     private int _lookupSeq;
     private long _shownAtMs;
     private int _openX, _openY;
@@ -69,6 +69,8 @@ public sealed partial class WordCaptureWindow : Window
 
         RootGrid.IsTabStop = true;
         RootGrid.KeyDown += OnRootKeyDown;
+        // Any keyboard/pointer interaction counts as "user is reading" — reset the timer.
+        RootGrid.PointerPressed += (_, _) => RestartAutoHide();
 
         // Don't hide on Deactivated — clicking 朗读/收藏 often blips activation and
         // would Stop TtsPlayer mid-play. Dismiss via outside click + auto-hide instead.
@@ -159,6 +161,7 @@ public sealed partial class WordCaptureWindow : Window
 
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        RestartAutoHide();
         if (e.Key == VirtualKey.Escape)
         {
             HideQuiet();
@@ -187,8 +190,9 @@ public sealed partial class WordCaptureWindow : Window
         }
         catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine("word lookup failed: " + ex);
             if (seq != _lookupSeq) return;
-            StatusText.Text = "查询失败: " + ex.Message;
+            StatusText.Text = FriendlyWordError(ex, "查询");
         }
     }
 
@@ -298,7 +302,7 @@ public sealed partial class WordCaptureWindow : Window
     {
         _pinned = !_pinned;
         PinIcon.Glyph = _pinned ? GlyphPinFill : GlyphPin;
-        PinButton.Opacity = _pinned ? 1 : 0.75;
+        PinButton.Opacity = _pinned ? 1 : 0.9;
         if (_pinned) _autoHide.Stop();
         else RestartAutoHide();
     }
@@ -307,7 +311,7 @@ public sealed partial class WordCaptureWindow : Window
     {
         _pinned = false;
         PinIcon.Glyph = GlyphPin;
-        PinButton.Opacity = 0.75;
+        PinButton.Opacity = 0.9;
     }
 
     private void OnDragPointerPressed(object sender, PointerRoutedEventArgs e)
@@ -459,7 +463,11 @@ public sealed partial class WordCaptureWindow : Window
                   + Uri.EscapeDataString(q)
                   + "&lang=en";
         try { await Launcher.LaunchUriAsync(new Uri(url)); }
-        catch { StatusText.Text = "无法打开有道词典网页"; }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine("open youdao web failed: " + ex);
+            StatusText.Text = "无法打开有道词典网页，请检查默认浏览器";
+        }
     }
 
     private async void Speak(string text, int type)
@@ -473,8 +481,22 @@ public sealed partial class WordCaptureWindow : Window
         }
         catch (Exception ex)
         {
-            StatusText.Text = "朗读失败: " + ex.Message;
+            System.Diagnostics.Debug.WriteLine("word speak failed: " + ex);
+            StatusText.Text = FriendlyWordError(ex, "朗读");
         }
+    }
+
+    /// <summary>划词窗口内的错误文案：统一中文可读提示，不把原始异常抛到界面。</summary>
+    private static string FriendlyWordError(Exception ex, string action)
+    {
+        var msg = (ex.Message ?? "").ToLowerInvariant();
+        if (msg.Contains("timeout") || msg.Contains("timed out") || ex is TimeoutException || ex is TaskCanceledException)
+            return $"{action}超时，请检查网络后重试";
+        if (ex is System.Net.Http.HttpRequestException || msg.Contains("network") || msg.Contains("connection"))
+            return $"{action}失败，请检查网络或代理";
+        if (msg.Contains("audio") || msg.Contains("voice") || msg.Contains("media"))
+            return $"{action}失败，请检查音频设备";
+        return $"{action}失败，请稍后重试";
     }
 
     private void RestartAutoHide()

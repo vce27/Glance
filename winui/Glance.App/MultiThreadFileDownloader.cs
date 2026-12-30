@@ -230,7 +230,8 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         Action<int> progress,
         IDictionary<string, string>? headers,
         double timeout,
-        CancellationToken cancelToken)
+        CancellationToken cancelToken,
+        int restarts = 0)
     {
         using var client = CreateHttpClient(headers, HeaderTimeout(timeout));
         var meta = await ProbeLengthAsync(client, url, cancelToken).ConfigureAwait(false);
@@ -275,24 +276,38 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
 
         if (existing > 0)
         {
-            if (resp.StatusCode == HttpStatusCode.OK
-                && resp.Content.Headers.ContentLength is long full
-                && full >= total)
+            if (resp.StatusCode == HttpStatusCode.OK)
             {
-                // Server ignored Range — restart clean.
-                TryDelete(partialFile);
-                existing = 0;
-                return await TryDownloadResumableAsync(
-                    url, targetFile, partialFile, progress, headers, timeout, cancelToken)
+                // Server ignored Range (or sent an unverifiable full body) — restart clean.
+                resp.Dispose();
+                return await RestartResumableAsync(
+                    url, targetFile, partialFile, progress, headers, timeout, cancelToken, restarts)
                     .ConfigureAwait(false);
             }
 
-            if (resp.StatusCode is not (HttpStatusCode.PartialContent or HttpStatusCode.OK))
+            if (resp.StatusCode != HttpStatusCode.PartialContent)
                 throw new InvalidOperationException($"resume HTTP {(int)resp.StatusCode}");
+
+            // Never stitch bytes from a different offset or representation: the .partial may be
+            // left over from another mirror or an older build of the same URL.
+            var range = resp.Content.Headers.ContentRange;
+            if (range is not { From: long from, To: long to } || from != existing || to != total - 1)
+            {
+                Debug.WriteLine(
+                    $"resume mismatch: partial={existing}/{total} range={range?.From}-{range?.To} — restarting");
+                resp.Dispose();
+                return await RestartResumableAsync(
+                    url, targetFile, partialFile, progress, headers, timeout, cancelToken, restarts)
+                    .ConfigureAwait(false);
+            }
         }
-        else if (!resp.IsSuccessStatusCode)
+        else
         {
-            throw new InvalidOperationException($"download HTTP {(int)resp.StatusCode}");
+            if (resp.StatusCode == HttpStatusCode.PartialContent
+                && resp.Content.Headers.ContentRange is { From: long start } && start != 0)
+                throw new InvalidOperationException("unexpected range start for full download");
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException($"download HTTP {(int)resp.StatusCode}");
         }
 
         await using var src = await resp.Content.ReadAsStreamAsync(cancelToken).ConfigureAwait(false);
@@ -323,12 +338,30 @@ internal sealed class MultiThreadFileDownloader : HttpClientFileDownloader
         }
 
         var finalLen = new FileInfo(partialFile).Length;
-        if (finalLen < total)
+        if (finalLen != total)
             throw new InvalidOperationException($"short download: {finalLen}/{total}");
 
         File.Move(partialFile, targetFile, overwrite: true);
         progress(100);
         return true;
+    }
+
+    /// <summary>Drop a mismatched .partial once; if the retry also mismatches, fail this mirror.</summary>
+    private async Task<bool> RestartResumableAsync(
+        string url,
+        string targetFile,
+        string partialFile,
+        Action<int> progress,
+        IDictionary<string, string>? headers,
+        double timeout,
+        CancellationToken cancelToken,
+        int restarts)
+    {
+        TryDelete(partialFile);
+        if (restarts >= 1) return false;
+        return await TryDownloadResumableAsync(
+            url, targetFile, partialFile, progress, headers, timeout, cancelToken, restarts + 1)
+            .ConfigureAwait(false);
     }
 
     private static async Task<(long Length, bool AcceptsRanges)?> ProbeLengthAsync(

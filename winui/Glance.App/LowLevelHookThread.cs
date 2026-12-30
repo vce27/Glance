@@ -53,15 +53,27 @@ internal sealed class LowLevelHookThread : IDisposable
     public void Stop()
     {
         _stop = true;
+        Thread? thread;
         uint tid;
-        lock (_gate) tid = _threadId;
-        if (tid != 0)
-            PostThreadMessage(unchecked((int)tid), WmQuit, IntPtr.Zero, IntPtr.Zero);
-        try { _thread?.Join(1500); } catch { /* ignore */ }
         lock (_gate)
         {
-            _thread = null;
-            _threadId = 0;
+            thread = _thread;
+            tid = _threadId;
+        }
+        if (thread is null) return;
+        if (tid != 0)
+            PostThreadMessage(unchecked((int)tid), WmQuit, IntPtr.Zero, IntPtr.Zero);
+        var exited = false;
+        try { exited = thread.Join(1500); } catch { /* ignore */ }
+        lock (_gate)
+        {
+            // If Join timed out the thread is still alive — keep _thread set so a later
+            // Start() refuses to spawn a duplicate while this one is still draining.
+            if (exited && ReferenceEquals(_thread, thread))
+            {
+                _thread = null;
+                _threadId = 0;
+            }
         }
     }
 
@@ -93,7 +105,11 @@ internal sealed class LowLevelHookThread : IDisposable
         finally
         {
             try { _onStop?.Invoke(); } catch { /* ignore */ }
-            lock (_gate) _threadId = 0;
+            lock (_gate)
+            {
+                _threadId = 0;
+                if (ReferenceEquals(_thread, Thread.CurrentThread)) _thread = null;
+            }
         }
     }
 

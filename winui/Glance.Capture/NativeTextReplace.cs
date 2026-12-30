@@ -9,11 +9,28 @@ namespace Glance.Capture;
 /// </summary>
 internal static class NativeTextReplace
 {
-    public readonly record struct Region(Rectangle Box, string Text);
+    public readonly record struct Region(Rectangle Box, string Text, string Source = "");
 
     private static bool ValidBounds(Glance.Core.TranslationBounds? b) => b is not null
         && double.IsFinite(b.X) && double.IsFinite(b.Y)
         && double.IsFinite(b.Width) && double.IsFinite(b.Height) && b.Width > 0 && b.Height > 0;
+
+    /// <summary>
+    /// 原文和译文一样（OCR 把图标/标志读成 "L"、"X" 等原样返回）时不动原像素，
+    /// 否则会把图标抹成文字，还会被润色翻成莫名其妙的字。
+    /// </summary>
+    public static bool ShouldReplace(Glance.Core.TranslationPair p)
+    {
+        if (string.IsNullOrWhiteSpace(p.Target)) return false;
+        var src = (p.Source ?? "").Trim();
+        var tgt = p.Target.Trim();
+        if (src.Length > 0 && string.Equals(src, tgt, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    public static List<Glance.Core.TranslationPair> PairsToReplace(
+        IReadOnlyList<Glance.Core.TranslationPair> pairs)
+        => pairs.Where(ShouldReplace).ToList();
 
     /// <summary>有框用框；无框时用整段选区（图标名/字幕一行）。</summary>
     public static List<Region> ResolveRegions(
@@ -22,26 +39,39 @@ internal static class NativeTextReplace
         string fallbackText)
     {
         var list = new List<Region>();
-        var targets = pairs.Where(p => !string.IsNullOrWhiteSpace(p.Target)).ToList();
-        // A partial set of boxes cannot position the remaining text reliably.
-        if (targets.Count > 0 && targets.Any(p => !ValidBounds(p.Bounds)))
-            return selection.IsEmpty ? list : [new Region(selection, string.Join("\n", targets.Select(p => p.Target.Trim())))];
-
-        foreach (var p in targets)
+        var allTargets = pairs.Where(p => !string.IsNullOrWhiteSpace(p.Target)).ToList();
+        if (allTargets.Count > 0)
         {
-            var b = p.Bounds!;
-            // Bounds are crop-local pixels (same space as the selection content).
-            var left = (int)Math.Clamp(Math.Floor(b.X), 0, selection.Width);
-            var top = (int)Math.Clamp(Math.Floor(b.Y), 0, selection.Height);
-            var right = (int)Math.Clamp(Math.Ceiling(b.X + b.Width), 0, selection.Width);
-            var bottom = (int)Math.Clamp(Math.Ceiling(b.Y + b.Height), 0, selection.Height);
-            var box = Rectangle.FromLTRB(selection.X + left, selection.Y + top,
-                selection.X + right, selection.Y + bottom);
-            if (box.Width > 0 && box.Height > 0)
-                list.Add(new Region(box, p.Target.Trim()));
-        }
+            var targets = allTargets.Where(ShouldReplace).ToList();
+            // Everything OCR found is unchanged text/icons — leave the bitmap untouched.
+            if (targets.Count == 0) return list;
+            // A partial set of boxes cannot position the remaining text reliably.
+            if (targets.Any(p => !ValidBounds(p.Bounds)))
+            {
+                return selection.IsEmpty
+                    ? list
+                    : [new Region(
+                        selection,
+                        string.Join("\n", targets.Select(p => p.Target.Trim())),
+                        string.Join("\n", targets.Select(p => p.Source ?? "")))];
+            }
 
-        if (list.Count > 0) return list;
+            foreach (var p in targets)
+            {
+                var b = p.Bounds!;
+                // Bounds are crop-local pixels (same space as the selection content).
+                var left = (int)Math.Clamp(Math.Floor(b.X), 0, selection.Width);
+                var top = (int)Math.Clamp(Math.Floor(b.Y), 0, selection.Height);
+                var right = (int)Math.Clamp(Math.Ceiling(b.X + b.Width), 0, selection.Width);
+                var bottom = (int)Math.Clamp(Math.Ceiling(b.Y + b.Height), 0, selection.Height);
+                var box = Rectangle.FromLTRB(selection.X + left, selection.Y + top,
+                    selection.X + right, selection.Y + bottom);
+                if (box.Width > 0 && box.Height > 0)
+                    list.Add(new Region(box, p.Target.Trim(), p.Source ?? ""));
+            }
+
+            if (list.Count > 0) return list;
+        }
 
         if (string.IsNullOrWhiteSpace(fallbackText) || selection.IsEmpty)
             return list;
@@ -74,9 +104,9 @@ internal static class NativeTextReplace
             : fallbackText.Trim();
 
         // Preserve real OCR positions. Only use the whole selection for missing or tiny bounds.
-        var partialBounds = pairs.Count(p => !string.IsNullOrWhiteSpace(p.Target)) > 1
-            && pairs.Any(p => !string.IsNullOrWhiteSpace(p.Target) && !ValidBounds(p.Bounds));
-        var usableBounds = pairs.Any(p => p.Bounds is { Height: >= 15, Width: > 0 });
+        var targets = PairsToReplace(pairs);
+        var partialBounds = targets.Count > 1 && targets.Any(p => !ValidBounds(p.Bounds));
+        var usableBounds = targets.Any(p => p.Bounds is { Height: >= 15, Width: > 0 });
         if (partialBounds || (!usableBounds && ShouldPaintAsSingleBlock(regions, joined)))
         {
             PaintSingleBlock(g, screen, selection, partialBounds ? regions[0].Text : joined, fontFamily, fontPixels);
@@ -177,64 +207,75 @@ internal static class NativeTextReplace
     {
         if (Math.Abs(Luma(fg) - Luma(bg)) >= 0.40f)
             return fg;
+        // 饱和色块（蓝色按钮等）上的原文墨色多是反色白，亮度差可能偏小；
+        // 色相差别明显时保留采样到的墨色，别硬改成深色字。
+        var chroma = Math.Max(bg.R, Math.Max(bg.G, bg.B)) - Math.Min(bg.R, Math.Min(bg.G, bg.B));
+        var dist = Math.Abs(fg.R - bg.R) + Math.Abs(fg.G - bg.G) + Math.Abs(fg.B - bg.B);
+        if (chroma >= 40 && dist >= 120)
+            return fg;
         return Contrasting(bg);
     }
 
     public static Color SampleBackground(Bitmap bmp, Rectangle selection, Rectangle textBox)
     {
-        var samples = new List<Color>(64);
+        var fallback = EstimateSelectionWallpaper(bmp, selection);
 
-        void Acc(int x, int y)
+        void Acc(List<Color> sink, int x, int y, bool insideGlyphBoxOk = false)
         {
             if (x < 0 || y < 0 || x >= bmp.Width || y >= bmp.Height) return;
-            // Prefer samples outside the glyph box (wallpaper / UI chrome).
-            if (textBox.Contains(x, y)) return;
             if (!selection.Contains(x, y)) return;
-            samples.Add(bmp.GetPixel(x, y));
+            if (!insideGlyphBoxOk && textBox.Contains(x, y)) return;
+            sink.Add(bmp.GetPixel(x, y));
         }
 
-        // Ring just outside the text box.
-        var ring = Rectangle.Inflate(textBox, 4, 4);
-        ring = Rectangle.Intersect(selection, ring);
-        for (var x = ring.Left; x < ring.Right; x += 2)
+        // Local halo just outside the glyph box. This must win over distant wallpaper so
+        // text on a colored button/selected row keeps that fill as its erase color.
+        var local = new List<Color>(256);
+        for (var inset = 1; inset <= 4; inset++)
         {
-            Acc(x, ring.Top);
-            Acc(x, ring.Bottom - 1);
+            var ring = Rectangle.Inflate(textBox, inset, inset);
+            for (var x = ring.Left; x < ring.Right; x++)
+            {
+                Acc(local, x, ring.Top);
+                Acc(local, x, ring.Bottom - 1);
+            }
+            for (var y = ring.Top + 1; y < ring.Bottom - 1; y++)
+            {
+                Acc(local, ring.Left, y);
+                Acc(local, ring.Right - 1, y);
+            }
         }
-        for (var y = ring.Top; y < ring.Bottom; y += 2)
-        {
-            Acc(ring.Left, y);
-            Acc(ring.Right - 1, y);
-        }
+        if (local.Count >= 8)
+            return RobustAverage(local, fallback);
 
+        var samples = new List<Color>(96);
         // Corners of the selection as wallpaper fallback.
-        Acc(selection.Left + 2, selection.Top + 2);
-        Acc(selection.Right - 3, selection.Top + 2);
-        Acc(selection.Left + 2, selection.Bottom - 3);
-        Acc(selection.Right - 3, selection.Bottom - 3);
+        Acc(samples, selection.Left + 2, selection.Top + 2, true);
+        Acc(samples, selection.Right - 3, selection.Top + 2, true);
+        Acc(samples, selection.Left + 2, selection.Bottom - 3, true);
+        Acc(samples, selection.Right - 3, selection.Bottom - 3, true);
 
         // Sparse fill of selection (still outside glyph box) — stabilizes white cards on dark pages.
         var stepX = Math.Max(2, selection.Width / 10);
         var stepY = Math.Max(2, selection.Height / 6);
         for (var y = selection.Top + 1; y < selection.Bottom; y += stepY)
         for (var x = selection.Left + 1; x < selection.Right; x += stepX)
-            Acc(x, y);
+            Acc(samples, x, y);
 
-        if (samples.Count == 0)
+        if (samples.Count > 0)
+            return RobustAverage(samples, fallback);
+
+        // Last resort: average a few pixels from the box edge itself.
+        for (var x = textBox.Left; x < textBox.Right; x += 3)
         {
-            // Last resort: average a few pixels from the box edge itself.
-            for (var x = textBox.Left; x < textBox.Right; x += 3)
-            {
-                if (x < 0 || x >= bmp.Width) continue;
-                if (textBox.Top >= 0 && textBox.Top < bmp.Height)
-                    samples.Add(bmp.GetPixel(x, textBox.Top));
-            }
+            if (x < 0 || x >= bmp.Width) continue;
+            if (textBox.Top >= 0 && textBox.Top < bmp.Height)
+                samples.Add(bmp.GetPixel(x, textBox.Top));
         }
 
         if (samples.Count == 0)
-            return EstimateSelectionWallpaper(bmp, selection);
-
-        return RobustAverage(samples, EstimateSelectionWallpaper(bmp, selection));
+            return fallback;
+        return RobustAverage(samples, fallback);
     }
 
     /// <summary>
@@ -312,7 +353,16 @@ internal static class NativeTextReplace
     }
 
     public static Color Contrasting(Color bg)
-        => Luma(bg) < 0.55f ? Color.White : Color.FromArgb(28, 28, 30);
+    {
+        // sRGB relative luminance: saturated mid-tone fills (e.g. #58A6FF buttons) still want white ink.
+        static double Linear(byte c)
+        {
+            var s = c / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        var relative = 0.2126 * Linear(bg.R) + 0.7152 * Linear(bg.G) + 0.0722 * Linear(bg.B);
+        return relative < 0.45 ? Color.White : Color.FromArgb(28, 28, 30);
+    }
 
     public static float Luma(Color c)
         => (0.2126f * c.R + 0.7152f * c.G + 0.0722f * c.B) / 255f;
@@ -365,42 +415,75 @@ internal static class NativeTextReplace
         Graphics g, string text, Rectangle box, Rectangle selection, IReadOnlyList<Region> regions,
         Color fg, FontFamily family, float fontPixels)
     {
-        using var font = new Font(family, fontPixels, FontStyle.Regular, GraphicsUnit.Pixel);
-        // Keep the OCR left edge and baseline. Allow a longer translation to use the space to its right.
+        const TextFormatFlags noPad = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+        const TextFormatFlags wrapFlags = noPad | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
         var textBox = TextArea(box, selection, regions);
-        const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
-        var size = TextRenderer.MeasureText(g, text, font, new Size(textBox.Width, int.MaxValue),
-            flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-        if (size.Height > textBox.Height && fontPixels > 10)
+
+        // 多行段落按原文本框宽度换行（保持行数/行宽贴近原图）；单行标签可以借用右侧空白。
+        var multilineBox = box.Height > fontPixels * 1.55f || text.Contains('\n');
+        var wrapWidth = Math.Max(16, multilineBox ? box.Width : textBox.Width);
+        var boxHeight = Math.Max(box.Height, 8);
+
+        using var baseFont = new Font(family, fontPixels, FontStyle.Regular, GraphicsUnit.Pixel);
+        var oneLine = TextRenderer.MeasureText(g, text, baseFont,
+            new Size(int.MaxValue, int.MaxValue), noPad | TextFormatFlags.SingleLine);
+        var oneLineFits = !text.Contains('\n')
+            && oneLine.Width <= wrapWidth
+            && oneLine.Height <= Math.Max(box.Height, textBox.Height);
+        if (oneLineFits)
+        {
+            var lineRect = new Rectangle(
+                box.Left,
+                box.Top + Math.Max(0, (box.Height - oneLine.Height) / 2),
+                wrapWidth,
+                Math.Max(box.Height, oneLine.Height));
+            TextRenderer.DrawText(g, text, baseFont, lineRect, fg,
+                noPad | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+            return;
+        }
+
+        // Wrap inside the column. Shrink until it fits the original box height (never clip a
+        // wrapped first line into a single clipped row), then allow extra lines down to the
+        // next region before falling back to ellipsis.
+        var px = fontPixels;
+        var measured = TextRenderer.MeasureText(g, text, baseFont,
+            new Size(wrapWidth, int.MaxValue), wrapFlags);
+        if (measured.Height > boxHeight && fontPixels > 10f)
         {
             var lo = 10f;
             var hi = fontPixels;
             for (var i = 0; i < 8; i++)
             {
-                var mid = (lo + hi) / 2;
-                using var candidate = new Font(family, mid, FontStyle.Regular, GraphicsUnit.Pixel);
-                var measured = TextRenderer.MeasureText(g, text, candidate, new Size(textBox.Width, int.MaxValue),
-                    flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-                if (measured.Height <= textBox.Height) lo = mid;
+                var mid = (lo + hi) / 2f;
+                using var probe = new Font(family, mid, FontStyle.Regular, GraphicsUnit.Pixel);
+                var m = TextRenderer.MeasureText(g, text, probe, new Size(wrapWidth, int.MaxValue), wrapFlags);
+                if (m.Height <= boxHeight) lo = mid;
                 else hi = mid;
             }
-            var smaller = lo;
-            using var fitted = new Font(family, smaller, FontStyle.Regular, GraphicsUnit.Pixel);
-            TextRenderer.DrawText(g, text, fitted, textBox, fg,
-                flags | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.EndEllipsis);
-            return;
+            px = lo;
+            using var fittedProbe = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+            measured = TextRenderer.MeasureText(g, text, fittedProbe, new Size(wrapWidth, int.MaxValue), wrapFlags);
         }
-        var drawBox = size.Height <= box.Height
-            ? new Rectangle(box.Left, box.Top, textBox.Width, box.Height)
-            : textBox;
-        TextRenderer.DrawText(
-            g,
-            text,
-            font,
-            drawBox,
-            fg,
-            flags | (size.Height <= box.Height
-                ? TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine
-                : TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl));
+
+        using Font? fitted = px == fontPixels
+            ? null
+            : new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+        var drawFont = fitted ?? baseFont;
+        var maxHeight = Math.Max(boxHeight, textBox.Height);
+        var flags = wrapFlags;
+        Rectangle drawRect;
+        if (measured.Height <= boxHeight)
+        {
+            // Center the wrapped block in its original box, like the single-line path.
+            var h = Math.Max(measured.Height, 8);
+            drawRect = new Rectangle(box.Left, box.Top + Math.Max(0, (boxHeight - measured.Height) / 2),
+                wrapWidth, h);
+        }
+        else
+        {
+            drawRect = new Rectangle(box.Left, box.Top, wrapWidth, Math.Min(maxHeight, measured.Height + 2));
+            if (measured.Height > maxHeight) flags |= TextFormatFlags.EndEllipsis;
+        }
+        TextRenderer.DrawText(g, text, drawFont, drawRect, fg, flags);
     }
 }

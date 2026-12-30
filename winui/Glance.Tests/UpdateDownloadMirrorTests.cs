@@ -61,6 +61,25 @@ public class UpdateDownloadMirrorTests
     }
 
     [Fact]
+    public void Source_contract_resume_validates_content_range_and_apply_serializes_downloads()
+    {
+        var dl = TestSource.Fixture("MultiThreadFileDownloader.cs");
+        var resumable = TestSource.MethodBody(dl, "private async Task<bool> TryDownloadResumableAsync");
+        Assert.Contains("ContentRange", resumable, StringComparison.Ordinal);
+        Assert.Contains("from != existing", resumable, StringComparison.Ordinal);
+        Assert.Contains("RestartResumableAsync", dl, StringComparison.Ordinal);
+        Assert.Contains("short download", resumable, StringComparison.Ordinal);
+
+        var upd = TestSource.Fixture("AppUpdateService.cs");
+        var apply = TestSource.MethodBody(upd, "public async Task<UpdateApplyOutcome> ApplyAsync");
+        Assert.Contains("WaitForDownloadAsync", apply, StringComparison.Ordinal);
+        Assert.Contains("ownsDownload", apply, StringComparison.Ordinal);
+        var check = TestSource.MethodBody(upd, "private async Task<UpdateCheckOutcome> CheckCoreAsync");
+        Assert.Contains("ContinueWith", check, StringComparison.Ordinal);
+        Assert.Contains("OnlyOnFaulted", check, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Candidates_include_gh_proxy_family()
     {
         var url = "https://github.com/vce27/Glance/releases/download/v0.0.39/Glance-0.0.39-full.nupkg";

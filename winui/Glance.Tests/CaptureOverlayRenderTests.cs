@@ -500,6 +500,328 @@ public class CaptureOverlayRenderTests
         });
     }
 
+    [Fact]
+    public void Toolbar_copy_translation_returns_copied_text_in_result()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(320, 200, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(24, 24, 28));
+            var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 320, 200),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            try
+            {
+                overlay.SetSelectionForTests(new Rectangle(20, 20, 200, 60));
+                overlay.ShowTranslatedResult(null,
+                [
+                    new TranslationPair { Source = "hello", Target = "你好" },
+                    new TranslationPair { Source = "world", Target = "世界" },
+                ]);
+                string? written = null;
+                overlay.ClipboardWriterForTests = text => { written = text; return true; };
+
+                overlay.CopyTranslationForTests();
+
+                // Regression: the host used to see ClipboardText == null and report「未识别到文字」.
+                Assert.Equal("你好\n世界", written);
+                Assert.NotNull(overlay.Result);
+                Assert.Equal(CaptureOverlayResultKind.ClipboardDone, overlay.Result!.Kind);
+                Assert.Equal("你好\n世界", overlay.Result.ClipboardText);
+                Assert.Equal("你好\n世界", overlay.OcrTextForMain);
+            }
+            finally
+            {
+                overlay.Dispose();
+            }
+        });
+    }
+
+    [Fact]
+    public void Toolbar_copy_failure_keeps_result_open_with_toast()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(320, 200, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(24, 24, 28));
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 320, 200),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.SetSelectionForTests(new Rectangle(20, 20, 200, 60));
+            overlay.ShowTranslatedResult(null, [new TranslationPair { Source = "hello", Target = "你好" }]);
+            overlay.ClipboardWriterForTests = _ => false;
+
+            overlay.CopyTranslationForTests();
+
+            // Clipboard busy: do not close as if the copy succeeded — stay open and tell the user.
+            Assert.Null(overlay.Result);
+            Assert.False(overlay.IsDisposed);
+            Assert.True(overlay.IsShowingResult);
+            Assert.Contains("复制失败", overlay.StatusTextForTests);
+        });
+    }
+
+    [Fact]
+    public void Failure_card_is_anchored_to_selection_monitor_not_virtual_center()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(1600, 600, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(18, 20, 24));
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 1600, 600),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            // Two side-by-side monitors inside one virtual-desktop overlay.
+            overlay.MonitorsForTests = [new Rectangle(0, 0, 800, 600), new Rectangle(800, 0, 800, 600)];
+
+            var rightSel = new Rectangle(900, 220, 300, 80);
+            overlay.SetSelectionForTests(rightSel);
+            overlay.ShowFailure("未识别到文字");
+            using (var painted = overlay.RenderToBitmapForTests())
+            {
+                var card = overlay.FailureCardForTests;
+                // Regression: the card used to center on the whole virtual desktop (x≈650), landing on the other screen.
+                Assert.True(card.X >= 800, $"failure card left the selection's monitor: {card}");
+                Assert.True(card.Right <= 1600, $"failure card overflowed its monitor: {card}");
+                Assert.False(card.IntersectsWith(rightSel), $"failure card covers selection: {card} vs {rightSel}");
+                Assert.True(card.Top >= rightSel.Bottom, $"failure card should sit below selection: {card} vs {rightSel}");
+                var px = painted.GetPixel(card.X + 12, card.Y + 12);
+                Assert.True(px.R > 225 && px.G > 225 && px.B > 225,
+                    $"expected painted light failure surface on the selection's monitor, got {px}");
+            }
+
+            // Left monitor selection stays on the left monitor.
+            var leftSel = new Rectangle(120, 200, 320, 80);
+            overlay.SetSelectionForTests(leftSel);
+            overlay.ShowFailure("未识别到文字");
+            var leftCard = overlay.FailureCardForTests;
+            Assert.True(leftCard.Right <= 800, $"left-selection failure card drifted to the other screen: {leftCard}");
+            Assert.False(leftCard.IntersectsWith(leftSel), $"failure card covers selection: {leftCard} vs {leftSel}");
+
+            // Near the bottom edge it flips above the selection but stays on that monitor.
+            var bottomSel = new Rectangle(900, 480, 300, 80);
+            overlay.SetSelectionForTests(bottomSel);
+            overlay.ShowFailure("未识别到文字");
+            var bottomCard = overlay.FailureCardForTests;
+            Assert.True(bottomCard.X >= 800 && bottomCard.Right <= 1600 && bottomCard.Bottom <= 600,
+                $"bottom-edge failure card left its monitor: {bottomCard}");
+            Assert.True(bottomCard.Bottom <= bottomSel.Top,
+                $"bottom-edge failure card should flip above selection: {bottomCard} vs {bottomSel}");
+            Assert.True(overlay.FailureRetryBoundsForTests.X >= bottomCard.X
+                        && overlay.FailureRetryBoundsForTests.Right <= bottomCard.Right
+                        && overlay.FailureRetryBoundsForTests.Bottom <= bottomCard.Bottom,
+                "retry button must follow the repositioned card");
+        });
+    }
+
+    [Fact]
+    public void Usable_youdao_layout_image_is_drawn_instead_of_native_text()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(500, 300);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(20, 22, 26));
+            using var layout = new Bitmap(360, 180);
+            using (var g = Graphics.FromImage(layout)) g.Clear(Color.FromArgb(0, 170, 90));
+            var png = LayoutImageFixtures.ToPngBytes(layout);
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 500, 300),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = false;
+            var sel = new Rectangle(40, 40, 360, 180);
+            overlay.SetSelectionForTests(sel);
+            overlay.ShowTranslatedResult(png,
+            [
+                new TranslationPair
+                {
+                    Source = "Hermes couldn't start",
+                    Target = "赫尔墨斯无法启动",
+                    Bounds = new TranslationBounds { X = 10, Y = 10, Width = 200, Height = 18 },
+                },
+            ]);
+
+            Assert.True(overlay.HasUsableLayoutImage);
+            using var painted = overlay.RenderToBitmapForTests();
+            // Youdao's rendered layout image owns the selection (native text redraw must not run).
+            var px = painted.GetPixel(sel.X + 60, sel.Y + 60);
+            Assert.True(px.G > 140 && px.R < 60, $"expected layout image pixels, got {px}");
+        });
+    }
+
+    [Fact]
+    public void Compare_card_uses_youdao_layout_image_instead_of_self_typesetting()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 480);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(246, 248, 250));
+            using var layout = new Bitmap(360, 180);
+            using (var g = Graphics.FromImage(layout)) g.Clear(Color.FromArgb(16, 110, 220));
+            var png = LayoutImageFixtures.ToPngBytes(layout);
+
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 480),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            overlay.ShowCompareOverlay = true;
+            var sel = new Rectangle(60, 220, 360, 180);
+            overlay.SetSelectionForTests(sel);
+            overlay.ShowTranslatedResult(png,
+            [
+                new TranslationPair
+                {
+                    Source = "Hermes couldn't start",
+                    Target = "赫尔墨斯无法启动",
+                    Bounds = new TranslationBounds { X = 10, Y = 10, Width = 200, Height = 18 },
+                },
+            ]);
+
+            Assert.True(overlay.HasUsableLayoutImage);
+            // 对照卡片宽高与选区一致（同版式），而不是按文字重排。
+            Assert.Equal(sel.Width, overlay.TranslationCardWidthForTests);
+            Assert.Equal(sel.Height, overlay.TranslationCardHeightForTests);
+            var card = overlay.TranslationCardForTests;
+            Assert.Equal(sel.Size, card.Size);
+
+            using var painted = overlay.RenderToBitmapForTests();
+            var px = painted.GetPixel(card.X + card.Width / 2, card.Y + card.Height / 2);
+            Assert.True(px.B > 180 && px.R < 80, $"compare card should show layout image pixels, got {px}");
+        });
+    }
+
+    [Fact]
+    public void Loading_card_uses_light_winui_surface_and_avoids_selection()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 400, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(20, 22, 26));
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 400),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            var sel = new Rectangle(60, 40, 260, 90);
+            overlay.SetSelectionForTests(sel);
+            overlay.ShowLoading("识别并翻译中…");
+            using var painted = overlay.RenderToBitmapForTests();
+
+            var card = overlay.LoadingCardForTests;
+            Assert.True(card.Width > 120 && card.Height is >= 36 and <= 56, $"unexpected loading card {card}");
+            Assert.True(card.X >= 0 && card.Y >= 0 && card.Right <= 640 && card.Bottom <= 400, $"card off-screen {card}");
+            Assert.False(card.IntersectsWith(sel), $"loading card covers selection: {card} vs {sel}");
+            var px = painted.GetPixel(card.X + 5, card.Y + card.Height / 2);
+            Assert.True(px.R > 225 && px.G > 225 && px.B > 225,
+                $"expected light WinUI loading surface, got {px}");
+        });
+    }
+
+    [Fact]
+    public void Selection_shows_live_pixel_size_badge_above_selection()
+    {
+        RunSta(() =>
+        {
+            using var screen = new Bitmap(640, 400, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(150, 160, 170));
+            using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+            {
+                Bounds = new Rectangle(0, 0, 640, 400),
+                Bitmap = (Bitmap)screen.Clone(),
+            });
+            var sel = new Rectangle(120, 90, 128, 83);
+            overlay.SetSelectionForTests(sel, selecting: true);
+
+            using var painted = overlay.RenderToBitmapForTests();
+            var badge = overlay.SizeBadgeForTests;
+            Assert.False(badge.IsEmpty);
+            Assert.Equal(badge, overlay.LastSizeBadgeForTests);
+            Assert.True(badge.Bottom <= sel.Top, $"size badge should sit above selection: {badge} vs {sel}");
+            Assert.True(badge.Left >= 0 && badge.Top >= 0 && badge.Right <= 640 && badge.Bottom <= 400,
+                $"size badge off screen: {badge}");
+            Assert.True(badge.Width > 60);
+
+            // Dark chip with light glyphs (e.g. 「128 × 83 px」).
+            var bg = painted.GetPixel(badge.X + 4, badge.Y + badge.Height / 2);
+            Assert.True(bg.R < 100 && bg.G < 100 && bg.B < 100, $"expected dark size chip, got {bg}");
+            var bright = 0;
+            for (var y = badge.Top; y < badge.Bottom; y++)
+            for (var x = badge.Left; x < badge.Right; x++)
+            {
+                var c = painted.GetPixel(x, y);
+                if (c.R > 210 && c.G > 210 && c.B > 210) bright++;
+            }
+            Assert.True(bright > 15, $"expected readable white size glyphs, got {bright} bright pixels");
+
+            // Wider numbers → wider chip; results never show the selection badge.
+            var wider = overlay.SizeBadgeForTests;
+            overlay.SetSelectionForTests(new Rectangle(120, 90, 600, 200), selecting: true);
+            var bigBadge = overlay.SizeBadgeForTests;
+            Assert.True(bigBadge.Width > wider.Width, $"chip should grow with digits: {bigBadge} vs {wider}");
+
+            overlay.SetSelectionForTests(sel, selecting: false);
+            using var noBadge = overlay.RenderToBitmapForTests();
+            Assert.True(overlay.LastSizeBadgeForTests.IsEmpty);
+            // Badge chip no longer paints when not selecting (pixel reverts to dimmed screen).
+            var above = noBadge.GetPixel(badge.X + 4, badge.Y + badge.Height / 2);
+            Assert.True(above.R > bg.R + 15, $"badge should not paint when not selecting, got {above} vs chip {bg}");
+        });
+    }
+
+    [Fact]
+    public void Toolbar_opacity_modes_change_backdrop_visibility()
+    {
+        RunSta(() =>
+        {
+            int SampleR(OverlayToolbarOpacity mode)
+            {
+                using var screen = new Bitmap(640, 400, PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(screen)) g.Clear(Color.FromArgb(220, 220, 220));
+                using var overlay = new CaptureOverlayForm(new MonitorSnapshot
+                {
+                    Bounds = new Rectangle(0, 0, 640, 400),
+                    Bitmap = (Bitmap)screen.Clone(),
+                });
+                overlay.ShowCompareOverlay = false;
+                overlay.ToolbarOpacity = mode;
+                overlay.SetSelectionForTests(new Rectangle(40, 40, 200, 40));
+                overlay.ShowTranslatedResult(null, [new TranslationPair { Source = "hi", Target = "你好" }]);
+                using var painted = overlay.RenderToBitmapForTests();
+                var card = overlay.ToolbarCardForTests;
+                Assert.False(card.IsEmpty);
+                // Left inner padding of the card: backdrop only, no glyphs/buttons.
+                return painted.GetPixel(card.X + 3, card.Y + card.Height / 2).R;
+            }
+
+            var opaque = SampleR(OverlayToolbarOpacity.Opaque);
+            var translucent = SampleR(OverlayToolbarOpacity.Translucent);
+            var transparent = SampleR(OverlayToolbarOpacity.Transparent);
+
+            Assert.True(opaque > 225, $"opaque toolbar should be near-white card, got R={opaque}");
+            Assert.True(translucent is > 130 and < 225,
+                $"translucent toolbar should blend with backdrop, got R={translucent}");
+            Assert.True(transparent < 140,
+                $"transparent toolbar should not paint a backdrop, got R={transparent}");
+            Assert.True(translucent > transparent + 40);
+        });
+    }
+
+    [Fact]
+    public void Overlay_wires_toolbar_opacity_from_settings()
+    {
+        var src = TestSource.Fixture("CaptureService.cs");
+        Assert.Contains("overlay.ToolbarOpacity = settings.ToolbarOpacity", src, StringComparison.Ordinal);
+    }
+
     private static int CountPureWhite(Bitmap bmp, Rectangle sel)
     {
         var n = 0;
